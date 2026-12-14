@@ -69,7 +69,7 @@ def actions(item):
     for command in run if isinstance(run, list) else [run]:
         for script in ("open_with.zsh", "remote_sync.zsh"):
             if "handoff.yazi/" in command and script in command:
-                yield script
+                yield script + (" --quick" if " --quick " in command else "")
                 break
         else:
             yield command

@@ -359,28 +359,53 @@ class Sync(Sandbox):
         (ssh / "conf" / "foo.inc").write_text("  Host alias *.example !ignore dev\n")
         (self.home / "remote").mkdir()
         self.env["HANDOFF_STATE_ROOT"] = str(self.home / "state")
+        self.env["KEYS"] = "u y"
+        self.state = self.home / "state/yazi/handoff"
+        self.remote = self.home / "remote"
 
-    def sync(self, *paths):
+    def sync(self, *paths, quick=False):
         # Join arguments as ssh does, and run only the fixed listing script locally.
-        self.command("/bin/zsh", "-f", "-c", r"""
+        return self.command("/bin/zsh", "-f", "-c", r"""
+keys=(${=KEYS})
+# The terminal boundary is scripted. Directory navigation, SSH command
+# construction and upload handling run unchanged.
+zcurses() {
+    case "$1" in
+        position) set -A "$3" 0 0 0 0 20 "${TEST_WIDTH:-110}" ;;
+        string) print -r -- "$3" >> "$HOME/screen" ;;
+        input)
+            (( $#keys )) || exit 97
+            key=$keys[1]
+            shift keys
+            case "$key" in
+                UP|DOWN|LEFT|RIGHT|ENTER|BACKSPACE) : ${(P)3::=} ${(P)4::=$key} ;;
+                *) [[ "$key" == ESC ]] && key=$'\e'
+                   [[ "$key" == SPACE ]] && key=' '
+                   : ${(P)3::=$key} ${(P)4::=} ;;
+            esac ;;
+    esac
+    return 0
+}
 fzf() {
-    if [[ "$*" == *host\>* ]]; then
-        cat > "$HOME/hosts"
-        print dev
-    else
-        cat >/dev/null
-        print -r -- '[Use this directory]'
-    fi
+    [[ "$*" == *host\>* ]] || return 1
+    cat > "$HOME/hosts"
+    print -r -- "${TEST_HOST:-dev}"
 }
 ssh() {
+    print -r -- "$@" >> "$HOME/requests"
     print -rl -- "$@" > "$HOME/listing-args"
-    while (( $# )) && [[ "$1" != dev ]]; do shift; done
+    while (( $# )) && [[ "$1" != "${TEST_HOST:-dev}" ]]; do shift; done
     shift || return 1
     print "example ssh warning" >&2
     if [[ -n "${TEST_BANNER:-}" ]]; then print -r -- "$TEST_BANNER"; fi
+    if [[ -n "${TEST_DENY:-}" && "$*" == *"/blocked' d" ]]; then
+        print -u2 "Permission denied"
+        return 1
+    fi
     HOME="$HOME/remote" sh -c "$*"
 }
 rsync() {
+    print -rl -- "$@" > "$HOME/rsync-args"
     if [[ -n "${TEST_TRANSFER:-}" ]]; then
         [[ "$2" == -e && "$3" == "ssh "* ]] || return 1
         # Use the system rsync on both ends, substituting only its transport.
@@ -390,13 +415,254 @@ rsync() {
     while (( $# )) && [[ "$1" != -- ]]; do shift; done
     shift
     print -rl -- "${@[1,-2]}" > "$HOME/sources"
-    sh -c "printf '%s' ${${@[-1]}#dev:}" > "$HOME/dest"
+    sh -c "printf '%s' ${${@[-1]}#*:}" > "$HOME/dest"
 }
 pbcopy() { cat > "$HOME/copied"; }
 read() { if [[ "$1" == -sk ]]; then return 0; fi; builtin read "$@"; }
 script=$1; shift
 source "$script"
-""", "test", ROOT / "remote_sync.zsh", *paths)
+""", "test", ROOT / ("assets/remote_sync.zsh" if quick else "remote_sync.zsh"),
+                     *(["--quick"] if quick else []), *paths)
+
+    def test_per_host_history_and_legacy_migration(self):
+        for folder in ("alpha", "beta"):
+            (self.remote / folder).mkdir()
+        old = self.home / "state/yazi/smart-action/remote_sync_last.tsv"
+        old.parent.mkdir(parents=True)
+        old.write_text(f"dev\t{self.remote}/alpha\n")
+        self.env.update(TEST_HOST="staging", KEYS="j l u y")
+        self.sync("/local/file")
+        self.assertEqual((self.home / "dest").read_text(), str(self.remote / "beta"))
+        self.env.update(TEST_HOST="dev", KEYS="u y")
+        self.sync("/local/file")
+        self.assertEqual((self.home / "dest").read_text(), str(self.remote / "alpha"))
+        self.env.update(TEST_HOST="staging", KEYS="h k l u y")
+        self.sync("/local/file")
+        self.assertEqual((self.home / "dest").read_text(), str(self.remote / "alpha"))
+        self.env["KEYS"] = "H j ENTER u y"
+        self.sync("/local/file")
+        self.assertEqual((self.home / "dest").read_text(), str(self.remote / "beta"))
+
+    def test_favorites_are_persistent_and_scoped_to_host(self):
+        dest = self.remote / "artist's 中文 100%"
+        dest.mkdir()
+        self.env["KEYS"] = "l f q"
+        self.sync("/local/file")
+        self.assertFalse((self.home / "dest").exists())
+        self.env.update(TEST_HOST="staging", KEYS="F q")
+        self.sync("/local/file")
+        self.assertIn("No favorites", (self.home / "screen").read_text())
+        self.env.update(TEST_HOST="dev", KEYS="F ENTER f u y")
+        self.sync("/local/file")
+        self.assertEqual((self.home / "dest").read_text(), str(dest))
+        self.assertNotIn(str(dest), (self.state / "remote_favorites.tsv").read_text())
+
+    def test_pin_and_quick_upload_do_not_follow_recent_host(self):
+        dest = self.remote / "设计 files"
+        dest.mkdir()
+        src = self.home / "file"
+        src.write_text("hello")
+        self.env["KEYS"] = "l p y q"
+        self.sync(str(src))
+        self.assertFalse((self.home / "dest").exists())
+        self.env.update(TEST_HOST="staging", KEYS="u y")
+        self.sync(str(src))
+        self.env.update(TEST_HOST="dev", KEYS="q")
+        self.sync(str(src), quick=True)
+        self.assertEqual((self.home / "dest").read_text(), str(dest))
+        self.assertEqual((self.home / "sources").read_text().strip(), str(src))
+        self.assertIn("' check", (self.home / "listing-args").read_text())
+
+    def test_unpin_and_cancel_pin(self):
+        self.env["KEYS"] = "p ESC q"
+        self.sync("/local/item")
+        pin = self.state / "remote_quick.tsv"
+        self.assertFalse(pin.exists())
+        self.env["KEYS"] = "p y p y q"
+        self.sync("/local/item")
+        self.assertEqual(pin.read_text(), "")
+        self.assertFalse((self.home / "rsync-args").exists())
+
+    def test_stale_favorite_can_be_removed(self):
+        self.state.mkdir(parents=True)
+        favorites = self.state / "remote_favorites.tsv"
+        favorites.write_text("dev\t/removed\nstaging\t/keep\n")
+        self.env["KEYS"] = "F x q"
+        self.sync()
+        self.assertEqual(favorites.read_text(), "staging\t/keep\n")
+
+    def test_history_retains_ten_distinct_destinations_per_host(self):
+        self.state.mkdir(parents=True)
+        history = self.state / "remote_sync_last.tsv"
+        history.write_text("".join(f"dev\t/old/{n}\n" for n in range(10)) + "staging\t/keep\n")
+        self.sync("/local/sample")
+        self.sync("/local/sample")
+        rows = history.read_text().splitlines()
+        self.assertEqual(rows[0], f"dev\t{self.remote}")
+        self.assertEqual(len(rows), 11)
+        self.assertIn("staging\t/keep", rows)
+        self.assertNotIn("dev\t/old/9", rows)
+
+    def test_quick_upload_fails_closed_for_missing_targets(self):
+        self.env["KEYS"] = "q"
+        src = self.home / "file"
+        src.touch()
+        self.assertIn("No pinned", self.sync(str(src), quick=True))
+        self.assertFalse((self.home / "requests").exists())
+        dest = self.remote / "removed"
+        dest.mkdir()
+        self.env["KEYS"] = "l p y q"
+        self.sync(str(src))
+        dest.rmdir()
+        self.env["KEYS"] = "q"
+        self.assertIn("unavailable", self.sync(str(src), quick=True))
+        self.assertFalse((self.home / "rsync-args").exists())
+        (self.home / ".ssh/config").write_text("Host other\n")
+        (self.home / "requests").unlink()
+        self.assertIn("unavailable", self.sync(str(src), quick=True))
+        self.assertFalse((self.home / "requests").exists())
+
+    def test_review_sums_nested_files_without_following_links(self):
+        folder = self.home / "test folder"
+        folder.mkdir()
+        (folder / "one").write_bytes(b"a" * 1024)
+        (folder / ".hidden").write_bytes(b"b" * 512)
+        (folder / "shortcut").symlink_to(folder / "one")
+        self.env.update(KEYS="u q", TEST_WIDTH="38")
+        self.sync(str(folder))
+        self.assertIn("2 files · 1.5 KB", (self.home / "screen").read_text())
+
+    def use_local_rsync(self):
+        self.env["TEST_TRANSFER"] = "1"
+        self.stub("ssh", r"""
+printf '%s\n' "$@" > "$HOME/transfer-args"
+while [ "$1" != dev ]; do shift; done
+shift
+exec sh -c "$*"
+""")
+
+    def test_download_selected_files_to_empty_directory_without_upload(self):
+        self.use_local_rsync()
+        names = ["#file", "O'Brien $fee 中文.txt", "skip.txt"]
+        for name in names:
+            (self.remote / name).write_text(name)
+        self.env["KEYS"] = "d SPACE j SPACE ENTER y"
+        self.sync()
+        for name in names[:2]:
+            self.assertEqual((self.home / name).read_text(), name)
+        self.assertFalse((self.home / names[2]).exists())
+        self.assertFalse((self.home / "copied").exists())
+        self.assertFalse((self.state / "remote_sync_last.tsv").exists())
+
+    def test_download_preserves_collisions_and_skips_remote_links(self):
+        self.use_local_rsync()
+        (self.remote / "keep").write_text("new version")
+        (self.remote / "link").symlink_to(self.remote / "keep")
+        (self.home / "keep").write_text("original")
+        self.env["KEYS"] = "d ENTER y q"
+        self.sync("/local/file")
+        self.assertEqual((self.home / "keep").read_text(), "original")
+        self.assertIn("keep", (self.home / "screen").read_text())
+        self.assertIn("[skip] keep", (self.home / "screen").read_text())
+        self.assertFalse((self.home / "link").exists())
+        self.assertNotIn("link", (self.home / "screen").read_text())
+        self.assertFalse((self.home / "copied").exists())
+
+    def test_mixed_download_skips_existing_and_preserves_upload_history(self):
+        self.use_local_rsync()
+        folder = self.remote / "artist's files"
+        folder.mkdir()
+        for name in ("a", "b's $name", "c"):
+            (folder / name).write_text("remote")
+        (self.home / "a").write_text("local")
+        self.state.mkdir(parents=True)
+        history = self.state / "remote_sync_last.tsv"
+        history.write_text(f"dev\t{self.remote}\n")
+        self.env["KEYS"] = "l d SPACE j SPACE ENTER y"
+        self.sync()
+        self.assertEqual((self.home / "a").read_text(), "local")
+        self.assertEqual((self.home / "b's $name").read_text(), "remote")
+        self.assertFalse((self.home / "c").exists())
+        self.assertEqual(history.read_text(), f"dev\t{self.remote}\n")
+
+    def test_cancel_download_before_transfer(self):
+        (self.remote / "file.txt").touch()
+        self.env["KEYS"] = "d ENTER ESC q"
+        self.sync("/local/item")
+        self.assertIn("Download", (self.home / "screen").read_text())
+        self.assertFalse((self.home / "rsync-args").exists())
+
+    def test_browse_enter_never_uploads(self):
+        (self.home / "remote" / "alpha").mkdir()
+        self.env["KEYS"] = "ENTER ENTER ENTER q"
+        self.sync("/local/file")
+        self.assertFalse((self.home / "dest").exists())
+        self.assertFalse((self.home / "copied").exists())
+        self.assertFalse((self.home / "state/yazi/handoff/remote_sync_last.tsv").exists())
+
+    def test_back_restores_cursor_and_reuses_directory_listings(self):
+        root = self.home / "remote"
+        for name in ("alpha", "beta", "gamma"):
+            (root / name).mkdir()
+        self.env["KEYS"] = "j l h RIGHT LEFT DOWN UP ENTER u y"
+        self.sync("/local/file")
+        self.assertEqual((self.home / "dest").read_text(), str(root / "beta"))
+        requests = (self.home / "requests").read_text()
+        self.assertEqual(requests.count(str(root / "beta")), 1)
+        self.assertNotIn(str(root / "alpha"), requests)
+
+    def test_filter_preview_and_upload_current_folder(self):
+        root = self.home / "remote"
+        (root / "a").mkdir()
+        (root / "中文 100%" / "child").mkdir(parents=True)
+        self.env["KEYS"] = "/ 中 文 ENTER SPACE l u ESC u y"
+        self.sync("/local/one", "/local/two")
+        self.assertEqual((self.home / "dest").read_text(), str(root / "中文 100%"))
+        self.assertEqual((self.home / "requests").read_text().count(str(root / "中文 100%")), 1)
+        screen = (self.home / "screen").read_text()
+        for text in ["child", "one", "two", "中文 100%", "dev"]:
+            self.assertIn(text, screen)
+
+    def test_previous_directory_and_clearing_filter_keep_focus(self):
+        root = self.home / "remote"
+        for name in ("alpha", "beta"):
+            (root / name).mkdir()
+        self.env["KEYS"] = "/ b ENTER ESC l - u y"
+        self.sync("/local/sample")
+        self.assertEqual((self.home / "dest").read_text(), str(root))
+        requests = (self.home / "requests").read_text()
+        self.assertIn(str(root / "beta"), requests)
+        self.assertNotIn(str(root / "alpha"), requests)
+
+    def test_unreadable_directory_does_not_end_browsing(self):
+        root = self.home / "remote"
+        for name in ("blocked", "work"):
+            (root / name).mkdir()
+        self.env.update(KEYS="l j l u y", TEST_DENY="1")
+        self.sync("/local/file")
+        self.assertEqual((self.home / "dest").read_text(), str(root / "work"))
+        self.assertIn("Permission denied", (self.home / "screen").read_text())
+
+    def test_review_keeps_filename_and_destination_visible(self):
+        self.env.update(KEYS="u q", TEST_WIDTH="48")
+        self.sync("/" + "x" * 100 + "/file name.txt", "/local/image.png")
+        screen = (self.home / "screen").read_text()
+        self.assertIn("file name.txt", screen)
+        self.assertIn("/remote", screen)
+        self.assertNotIn("Space Pre…", screen)
+        self.assertFalse((self.home / "dest").exists())
+
+    def test_upload_requires_explicit_confirmation(self):
+        (self.home / "remote" / "sub").mkdir()
+        self.env["KEYS"] = "u ENTER ESC q"
+        self.sync("/local/sample")
+        self.assertFalse((self.home / "dest").exists())
+        self.assertFalse((self.home / "copied").exists())
+
+    def test_explicit_refresh_ignores_cached_listing(self):
+        self.env["KEYS"] = "r u y"
+        self.sync("/local/foo")
+        self.assertEqual((self.home / "requests").read_text().count(str(self.home / "remote")), 1)
 
     def test_host_comments_and_includes(self):
         ssh = self.home / ".ssh"
@@ -485,7 +751,7 @@ class Setup(Sandbox):
                          [["\\", "o"]])
         for name in ["clipboard.swift", "airdrop.swift", "swift-helper.sh"]:
             self.assertTrue((assets / name).is_file())
-        for script in ["open_with.zsh", "remote_sync.zsh"]:
+        for script in ["open_with.zsh", "remote_sync.zsh", "remote_browser.zsh", "remote_state.zsh"]:
             self.command("zsh", "-fn", assets / script)
         run = next(k["run"] for k in bindings if "remote_sync.zsh" in k["run"])
         self.assertIn("%s", run)
@@ -500,9 +766,20 @@ class Setup(Sandbox):
     def test_fresh_install_and_rerun(self):
         first = self.install()
         self.assertIn("plugin handoff -- extract_here", [k["run"] for k in first])
-        self.assertEqual(len(first), 6)
+        self.assertEqual(len(first), 7)
+        self.assertIn("--quick %s", next(k["run"] for k in first if k["on"] == ["\\", "R"]))
         self.assertTrue(all(len(k["desc"]) <= 12 for k in first))
         self.assertEqual(first, self.install())
+
+    def test_existing_upload_binding_does_not_suppress_quick_upload(self):
+        self.cfg.mkdir()
+        (self.cfg / "keymap.toml").write_text(r'''[[mgr.prepend_keymap]]
+on = ["\\", "r"]
+run = "shell 'handoff.yazi/assets/remote_sync.zsh %s' --block"
+''')
+        keys = self.install()
+        self.assertEqual(sum("remote_sync.zsh" in k["run"] for k in keys), 2)
+        self.assertEqual(keys, self.install())
 
     def test_setup_keeps_existing_open_chords_reachable(self):
         self.cfg.mkdir()

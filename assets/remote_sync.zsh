@@ -115,25 +115,14 @@ fi
 SSH_CONFIG_PATH="${HANDOFF_SSH_CONFIG_PATH:-${SMART_ACTION_SSH_CONFIG_PATH:-${HOME_DIR}/.ssh/config}}"
 debug_log "ssh_config_path=$SSH_CONFIG_PATH"
 
-recent_host=""
-recent_path=""
-if [[ -r "$STATE_FILE" ]]; then
-	IFS=$'\t' read -r recent_host recent_path < "$STATE_FILE" || true
-elif [[ -r "$LEGACY_STATE_FILE" ]]; then
-	IFS=$'\t' read -r recent_host recent_path < "$LEGACY_STATE_FILE" || true
-	# Migrate legacy state to new location
-	if [[ -n "$recent_host" ]] && mkdir -p -- "$STATE_DIR" 2>>"$DEBUG_LOG"; then
-		if print -r -- "${recent_host}"$'\t'"${recent_path}" >| "$STATE_FILE" 2>>"$DEBUG_LOG"; then
-			debug_log "legacy_state_migrated=1"
-		else
-			debug_log "legacy_state_migration_failed=1"
-		fi
-	fi
-fi
-debug_log "state_file=$STATE_FILE"
-debug_log "recent_host=${recent_host:-<empty>}"
-debug_log "recent_path=${recent_path:-<empty>}"
+assets_dir="${${(%):-%x}:A:h}"
+source "$assets_dir/remote_state.zsh" || exit 1
+read_destinations
+recent_host=${history_rows[1]-}
+recent_host=${recent_host%%$'\t'*}
 
+quick=0
+if [[ "${1:-}" == --quick ]]; then quick=1; shift; fi
 # zsh's unique array keeps the first occurrence of each complete argument.
 typeset -aU source_paths
 for source_path in "$@"; do
@@ -141,11 +130,17 @@ for source_path in "$@"; do
 done
 debug_log "source_paths=${(j: | :)source_paths}"
 
-if (( ${#source_paths[@]} == 0 )); then
-	print -r -- "Nothing to upload."
+# Quick upload never guesses a target or falls back to a different folder.
+cancel_transfer() {
+	print -r -- "$1"
 	print -r -- "Press any key to go back..."
 	read -sk 1
-	exit 2
+	exit 0
+}
+
+if (( quick )); then
+	(( $#source_paths )) || cancel_transfer "Nothing to upload."
+	[[ -n "$pin_host" ]] || cancel_transfer "No pinned target. Use p in the remote browser first."
 fi
 
 # Expand `Include` directives so hosts defined in included files are offered
@@ -249,24 +244,23 @@ if [[ -n "$recent_host" ]]; then
 		hosts=("$recent_host" "${remaining_hosts[@]}")
 	else
 		recent_host=""
-		recent_path=""
 	fi
 fi
 
-host_header=$'Type to filter hosts, arrows to move, Enter to select'
-if [[ -n "$recent_host" ]]; then
-	host_header+=$'\nRecent: '"${recent_host}"
+summary="$#source_paths items"
+if (( $#source_paths == 1 )); then summary="${source_paths[1]:t}"; fi
+if (( quick )); then
+	selected_host=$pin_host
+	(( ${hosts[(Ie)$selected_host]} )) || cancel_transfer "Pinned host unavailable. No upload started."
+else
+	host_header="Upload ${(V)summary}"
+	(( $#source_paths )) || host_header="Downloads only · No local selection"
+	host_header+=$'\nType to filter hosts, Enter to connect, Esc to cancel'
+	if [[ -n "$recent_host" ]]; then host_header+=$'\nRecent: '"${recent_host}"; fi
+	selected_host="$(printf '%s\n' "${hosts[@]}" | "$FZF_BIN" \
+		--layout=reverse --height=80% --prompt='host> ' --header="$host_header")" || exit $?
 fi
-
-selected_host="$(printf '%s\n' "${hosts[@]}" | "$FZF_BIN" \
-	--layout=reverse \
-	--height=80% \
-	--prompt='host> ' \
-	--header="$host_header")"
-exit_code=$?
-if (( exit_code != 0 )); then
-	exit "$exit_code"
-fi
+host_destinations
 
 remote_shell_escape() {
 	local value="$1"
@@ -290,7 +284,9 @@ listing=""
 listing_err=""
 
 fetch_listing() {
-	local requested_path="$1"
+	local requested_path="$1" kind=d
+	[[ "${2:-}" == files ]] && kind=f
+	(( quick )) && kind=check
 	# Keep ssh stderr (warnings, banners, the remote NOT_A_DIRECTORY note) out
 	# of `listing`, otherwise a stray warning becomes line 1 and corrupts the
 	# path parse below. Capture it separately so failures still show the cause.
@@ -302,7 +298,7 @@ fetch_listing() {
 
 	local listing_out fetch_exit
 	# ssh joins its command arguments before the remote login shell parses them.
-	listing_out="$(ssh "${ssh_opts[@]}" "$selected_host" "sh -s -- $(remote_shell_escape "$requested_path")" 2>"$err_file" <<'EOSH'
+	listing_out="$(ssh "${ssh_opts[@]}" "$selected_host" "sh -s -- $(remote_shell_escape "$requested_path") $kind" 2>"$err_file" <<'EOSH'
 input_path=$1
 case "$input_path" in
 	"~") input_path=$HOME ;;
@@ -313,13 +309,21 @@ if [ ! -d "$input_path" ]; then
 	exit 3
 fi
 cd -- "$input_path" || exit 3
+if [ "$2" = check ]; then
+	printf '\nHANDOFF_DIRECTORY\t'
+	pwd
+	exit
+fi
+entries=$(find . -mindepth 1 -maxdepth 1 -type "$2" -exec sh -c '
+	for entry do
+		name=${entry#./}
+		case "$name" in *[[:cntrl:]]*) continue ;; esac
+		printf "%s\n" "$name"
+	done
+' sh {} +) || exit 4
 printf '\nHANDOFF_DIRECTORY\t'
 pwd
-find . -mindepth 1 -maxdepth 1 -type d -print 2>/dev/null | LC_ALL=C sort | while IFS= read -r entry; do
-	name=${entry#./}
-	[ -n "$name" ] || continue
-	printf '%s\n' "$name"
-done
+printf '%s\n' "$entries" | LC_ALL=C sort
 EOSH
 	)"
 	fetch_exit=$?
@@ -336,6 +340,44 @@ EOSH
 
 	debug_log "fetch_path=${requested_path} exit=${fetch_exit} stderr=${listing_err//$'\n'/|}"
 	return $fetch_exit
+}
+
+upload_stats() {
+	# Count file payload bytes, including hidden files, without dereferencing links.
+	setopt localoptions pipefail
+	/usr/bin/find "${source_paths[@]}" -type f -exec /usr/bin/stat -f '%z' {} + 2>/dev/null |
+		LC_ALL=C awk '
+			{ total += $1 }
+			END {
+				split("B KB MB GB TB", unit)
+				for (i=1; total >= 1024 && i<5; i++) total /= 1024
+				printf "%d file%s · ", NR, (NR==1 ? "" : "s")
+				if (i==1) printf "%.0f %s", total, unit[i]
+				else printf "%.1f %s", total, unit[i]
+			}'
+}
+
+download_files() {
+	local name
+	local -a sources
+	local -i skipped=0
+	for name in "${download_names[@]}"; do
+		[[ -n "$name" && "$name" != */* && "$name" != . && "$name" != .. ]] || return 1
+		if [[ -e "$cwd/$name" || -L "$cwd/$name" ]]; then
+			(( skipped++ ))
+			continue
+		fi
+		sources+=("$selected_host:$(remote_shell_escape "${target_path%/}/$name")")
+	done
+	(( skipped == 0 )) || print -r -- "Kept $skipped existing local item(s)."
+	(( $#sources )) || return 0
+	# macOS openrsync can discard leading # and ; names with --files-from.
+	# Pass individually quoted sources in one call and never follow links.
+	RSYNC_OLD_ARGS=1 rsync -tzP8 -e "$rsync_ssh" --stats --ignore-existing \
+		-- "${sources[@]}" "$cwd/" || return $?
+	for name in "${download_names[@]}"; do
+		[[ -e "$cwd/$name" || -L "$cwd/$name" ]] || return 1
+	done
 }
 
 remote_join_path() {
@@ -376,18 +418,14 @@ show_error_and_exit() {
 	exit "${3:-1}"
 }
 
-typeset -a start_paths
-if [[ -n "$recent_host" && -n "$recent_path" && "$selected_host" == "$recent_host" ]]; then
-	start_paths+=("$recent_path")
+typeset -aU start_paths
+if (( quick )); then
+	start_paths=("$pin_path")
+else
+	(( $#history_paths )) && start_paths+=("$history_paths[1]")
+	start_paths+=("$default_path" "~")
 fi
-if (( ${#start_paths[@]} == 0 )) || [[ "${start_paths[-1]}" != "$default_path" ]]; then
-	start_paths+=("$default_path")
-fi
-if [[ "${start_paths[-1]}" != "~" ]]; then
-	start_paths+=("~")
-fi
-debug_log "start_paths=${(j: | :)start_paths}"
-
+print -r -- "Connecting to ${(V)selected_host}…"
 exit_code=1
 for candidate_path in "${start_paths[@]}"; do
 	current_path="$candidate_path"
@@ -399,63 +437,43 @@ for candidate_path in "${start_paths[@]}"; do
 	fi
 done
 
+if (( quick )) && { (( exit_code != 0 )) || [[ "${listing%%$'\n'*}" != "$pin_path" ]]; }; then
+	cancel_transfer "Pinned directory unavailable. No upload started."
+fi
 if (( exit_code != 0 )); then
 	show_error_and_exit "$listing" "Unable to read the remote directory" "$exit_code"
 fi
 
-while true; do
-	resolved_path="${listing%%$'\n'*}"
-	lines=("${(@f)listing}")
-	lines=("${(@)lines[2,-1]}")
+typeset -a download_names
+if (( quick )); then
+	target_path=$pin_path
+	quick_stats=$(upload_stats) || cancel_transfer "Cannot read the selection. No upload started."
+	print -r -- "$quick_stats"
+else
+	source "$assets_dir/remote_browser.zsh" || exit 1
+	browse_remote
+	case $? in
+		0) ;;
+		1) exit 0 ;;
+		*) exit 1 ;;
+	esac
+fi
 
-	candidates=()
-	candidates+=("[Use this directory]")
-	if [[ "$resolved_path" != "/" ]]; then
-		candidates+=("../")
-	fi
-	for dir_name in "${lines[@]}"; do
-		[[ -n "$dir_name" ]] || continue
-		candidates+=("${dir_name}/")
-	done
-
-	selected="$(printf '%s\n' "${candidates[@]}" | "$FZF_BIN" \
-		--layout=reverse \
-		--height=80% \
-		--prompt='dir> ' \
-		--header=$'Type to filter directories, arrows to move, Enter to select\nHost: '"${selected_host}"$'\nPath: '"${resolved_path}")"
+if (( $#download_names )); then
+	print -r -- "Download from ${(V)selected_host}:${(V)target_path} to ${(V)cwd}"
+	download_files
 	exit_code=$?
-	if (( exit_code != 0 )); then
-		exit "$exit_code"
-	fi
-
-	if [[ "$selected" == "[Use this directory]" ]]; then
-		target_path="$resolved_path"
-		break
-	elif [[ "$selected" == "../" ]]; then
-		if [[ "$resolved_path" == "/" ]]; then
-			current_path="/"
-		else
-			current_path="${resolved_path:h}"
-			[[ -n "$current_path" ]] || current_path="/"
-		fi
+	if (( exit_code == 0 )); then
+		print -r -- "Download complete. Press any key to go back..."
 	else
-		selected="${selected%/}"
-		if [[ "$resolved_path" == "/" ]]; then
-			current_path="/$selected"
-		else
-			current_path="$resolved_path/$selected"
-		fi
+		print -r -- "Download failed ($exit_code). Press any key to go back..."
 	fi
+	read -sk 1
+	exit "$exit_code"
+fi
 
-	fetch_listing "$current_path"
-	exit_code=$?
-	if (( exit_code != 0 )); then
-		show_error_and_exit "$listing" "Unable to read the remote directory" "$exit_code"
-	fi
-done
-
-print -r -- "Host: ${selected_host}"
-print -r -- "Destination: ${target_path}"
+print -r -- "Host: ${(V)selected_host}"
+print -r -- "Destination: ${(V)target_path}"
 print -r -- "--------------------------------"
 
 rsync_target="${selected_host}:$(remote_shell_escape "$target_path")"
@@ -468,14 +486,8 @@ RSYNC_OLD_ARGS=1 rsync -azP8 \
 exit_code=$?
 
 if (( exit_code == 0 )); then
-	if mkdir -p -- "$STATE_DIR" 2>>"$DEBUG_LOG"; then
-		if ! print -r -- "${selected_host}"$'\t'"${target_path}" >| "$STATE_FILE" 2>>"$DEBUG_LOG"; then
-			debug_log "state_write_failed=1"
-		else
-			debug_log "state_write_ok=1"
-		fi
-	else
-		debug_log "state_dir_create_failed=1"
+	if ! write_destination upload "$target_path" 2>>"$DEBUG_LOG"; then
+		print -r -- "Uploaded, but couldn't save the destination."
 	fi
 
 	copied_remote_path="$(build_copied_remote_path)"

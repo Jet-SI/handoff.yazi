@@ -23,7 +23,12 @@ desc = "Share to…"
 [[mgr.prepend_keymap]]
 on   = [ "\\", "r" ]
 run  = '''shell '/bin/zsh -f "${YAZI_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/yazi}/plugins/handoff.yazi/assets/remote_sync.zsh" %s' --block'''
-desc = "SSH upload…"
+desc = "SSH files…"
+
+[[mgr.prepend_keymap]]
+on   = [ "\\", "R" ]
+run  = '''shell '/bin/zsh -f "${YAZI_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/yazi}/plugins/handoff.yazi/assets/remote_sync.zsh" --quick %s' --block'''
+desc = "Quick upload"
 
 [[mgr.prepend_keymap]]
 on   = [ "\\", "o" ]

@@ -8,6 +8,7 @@ return {
 		f = "Feishu",
 		d = "DingTalk",
 		t = "Telegram",
+		i = "Messages",
 		m = "Mail",
 		s = "Slack",
 		n = "Notes",

@@ -3,44 +3,29 @@
 [[mgr.prepend_keymap]]
 on   = [ "\\", "c" ]
 run  = "plugin handoff -- copy_file"
-desc = "Copy"
+desc = "Copy files"
 
 [[mgr.prepend_keymap]]
 on   = [ "\\", "z" ]
 run  = "plugin handoff -- smart_zip"
-desc = "Archive"
+desc = "ZIP & copy"
 
 [[mgr.prepend_keymap]]
 on   = [ "\\", "x" ]
 run  = "plugin handoff -- extract_here"
-desc = "Extract"
+desc = "Extract here"
 
 [[mgr.prepend_keymap]]
 on   = [ "\\", "s" ]
 run  = "plugin handoff -- share_menu"
-desc = "Share"
+desc = "Share to…"
 
 [[mgr.prepend_keymap]]
 on   = [ "\\", "r" ]
 run  = '''shell '/bin/zsh -f "${YAZI_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/yazi}/plugins/handoff.yazi/assets/remote_sync.zsh" %s' --block'''
-desc = "Remote Sync"
+desc = "SSH upload…"
 
 [[mgr.prepend_keymap]]
-on   = [ "\\", "o", "f" ]
-run  = "plugin handoff -- open_finder"
-desc = "Open in Finder"
-
-[[mgr.prepend_keymap]]
-on   = [ "\\", "o", "v" ]
-run  = "plugin handoff -- open_vscode"
-desc = "Open in VS Code"
-
-[[mgr.prepend_keymap]]
-on   = [ "\\", "o", "c" ]
-run  = "plugin handoff -- open_cursor"
-desc = "Open in Cursor"
-
-[[mgr.prepend_keymap]]
-on   = [ "\\", "o", "o" ]
-run  = '''shell '/bin/zsh -f "${YAZI_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/yazi}/plugins/handoff.yazi/assets/open_with.zsh" %s' --block'''
-desc = "Open With..."
+on   = [ "\\", "o" ]
+run  = "plugin handoff -- open_menu"
+desc = "Open with…"

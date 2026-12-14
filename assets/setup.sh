@@ -2,11 +2,27 @@
 # Run from either a Git checkout or the assets/ directory installed by ya.
 set -eu
 
-template="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/keymap.toml"
+assets="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -d "$assets/assets" ]]; then assets="$assets/assets"; fi
+template="$assets/keymap.toml"
 config="${YAZI_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/yazi}"
 keymap="$config/keymap.toml"
 
 echo "Handoff for Yazi • macOS"
+precompile() {
+    local cache="${1:-${HOME:+$HOME/Library/Caches/handoff.yazi}}" name
+    cache="${cache:-${TMPDIR:-/tmp}/handoff-swift-cache}"
+    for name in clipboard airdrop; do
+        echo "Preparing ${name}..."
+        /bin/bash "$assets/swift-helper.sh" "$cache" "$name" >/dev/null
+    done
+    echo "Swift helpers ready."
+}
+if [[ "${1:-}" == --precompile ]]; then
+    precompile "${2:-}"
+    exit 0
+fi
+
 check() {
     local feature=$1 tool
     shift
@@ -18,17 +34,14 @@ check() {
 }
 check "Yazi" yazi
 check "Copy, Archive and Share (Xcode Command Line Tools)" swift swiftc
-check "Archive and Extract" zip unzip ditto
+check "Archive and Extract" bsdtar unzip
 check "Remote Sync and Open With" zsh fzf
 check "Remote Sync" ssh rsync pbcopy
 printf '\nKeymap: %s\nTemplate: %s\n' "$keymap" "$template"
 printf 'Add missing Handoff shortcuts? [y/N] '
 if ! read -r reply || [[ ! "$reply" =~ ^[Yy]([Ee][Ss])?$ ]]; then
-    echo "No changes made."
-    exit 0
-fi
-
-if [[ ! -s "$keymap" ]]; then
+    echo "Keymap unchanged."
+elif [[ ! -s "$keymap" ]]; then
     mkdir -p "$config"
     cat "$template" >> "$keymap"
 elif command -v python3 >/dev/null && python3 -c 'import tomllib' 2>/dev/null; then
@@ -88,6 +101,9 @@ PY
 else
     echo "Existing keymap left untouched. Copy the desired entries from the template"
     echo "or use Python 3.11+ to check an existing keymap for conflicts."
-    exit 0
+fi
+printf 'Precompile Swift helpers now to speed up first use? [y/N] '
+if read -r reply && [[ "$reply" =~ ^[Yy]([Ee][Ss])?$ ]]; then
+    precompile
 fi
 echo 'Restart Yazi, then press \ to see the available shortcuts.'

@@ -13,9 +13,9 @@ local config = {
 }
 local ok, custom_config = pcall(require, "handoff.config")
 if ok and type(custom_config) == "table" then
-	-- Merge custom config with defaults
-	for k, v in pairs(custom_config) do
-		config[k] = v
+	-- Yazi exposes module fields through __index, not pairs(module).
+	for k in pairs(config) do
+		if custom_config[k] ~= nil then config[k] = custom_config[k] end
 	end
 end
 
@@ -28,10 +28,6 @@ local get_options = ya.sync(function(state) return state.options end)
 local function shell_escape(value)
 	-- Escape single quotes for shell: replace ' with '"'"'
 	return "'" .. tostring(value):gsub("'", "'\"'\"'") .. "'"
-end
-
-local function swift_env()
-	return "CLANG_MODULE_CACHE_PATH=" .. shell_escape(config.cache_dir .. "/clang-module-cache")
 end
 
 local function command_succeeded(ok, _, code)
@@ -84,136 +80,42 @@ local function trim_output(output, max_len)
 	return output:sub(1, max_len - 1) .. "…"
 end
 
-local function write_temp_file(prefix, suffix, content)
-	local path = string.format("/tmp/%s-%d-%06d%s", prefix, os.time(), math.random(0, 999999), suffix or "")
-	local file = io.open(path, "w")
-	if not file then return nil end
-	file:write(content)
-	file:close()
-	return path
+local function assets_dir()
+	local root = os.getenv("YAZI_CONFIG_HOME")
+	if not root or root == "" then
+		local xdg = os.getenv("XDG_CONFIG_HOME")
+		root = (xdg and xdg ~= "" and xdg or (home or "") .. "/.config") .. "/yazi"
+	end
+	return root .. "/plugins/handoff.yazi/assets"
 end
 
-local function file_exists(path)
-	local file = io.open(path, "rb")
-	if not file then return false end
-	file:close()
-	return true
-end
-
-local function hash_source(source)
-	-- Try to use shasum for better hash quality
-	local handle = io.popen("printf '%s' " .. shell_escape(source) .. " | shasum -a 256 2>/dev/null")
-	if handle then
-		local output = handle:read("*a")
-		handle:close()
-		local hash = output and output:match("^(%w+)")
-		if hash and #hash >= 16 then
-			return hash:sub(1, 16) .. "-" .. #source
-		end
+local function run_swift_script(name, args)
+	local assets = assets_dir()
+	local helper = "/bin/bash " .. shell_escape(assets .. "/swift-helper.sh")
+		.. " " .. shell_escape(config.cache_dir) .. " " .. name
+	local ready, path = run_command_capture("(" .. helper .. " --cached 2>/dev/null)")
+	if not ready then
+		notify("info", "First use · Preparing " .. (name == "airdrop" and "AirDrop" or "clipboard")
+			.. "… This may take a few seconds.", TITLE, 5)
+		ready, path = run_command_capture("(" .. helper .. " 2>/dev/null)")
 	end
 
-	-- Fallback to djb2 hash
-	local hash = 5381
-	for i = 1, #source do
-		hash = (hash * 33 + source:byte(i)) % 4294967296
-	end
-	return string.format("%08x-%d", hash, #source)
-end
-
-local function ensure_swift_binary(source)
-	if not run_command("mkdir -p " .. shell_escape(config.cache_dir)) then
-		return nil
-	end
-
-	local cache_key = hash_source(source)
-	local script_path = config.cache_dir .. "/" .. cache_key .. ".swift"
-	local binary_path = config.cache_dir .. "/" .. cache_key
-
-	if file_exists(binary_path) then
-		return binary_path
-	end
-
-	if not file_exists(script_path) then
-		local script_file = io.open(script_path, "w")
-		if not script_file then return nil end
-		script_file:write(source)
-		script_file:close()
-	end
-
-	notify("info", "Compiling Swift helper...", TITLE, 5)
-	local compile_cmd = table.concat({
-		swift_env(),
-		"swiftc -O",
-		shell_escape(script_path),
-		"-o",
-		shell_escape(binary_path),
-		"> /dev/null 2>&1",
-	}, " ")
-
-	if run_command(compile_cmd) and file_exists(binary_path) then
-		return binary_path
-	end
-
-	os.remove(binary_path)
-	return nil
-end
-
--- Drop compiled Swift binaries that haven't been used in a week.
--- Guarded by a stamp file so this runs at most once a day, regardless of
--- how many actions are invoked in between.
-local function cleanup_old_swift_cache()
-	local stamp = config.cache_dir .. "/.last-sweep"
-	if file_exists(stamp) and run_command("find " .. shell_escape(stamp) .. " -mmin -1440 | grep -q . 2>/dev/null") then
-		return
-	end
-	run_command(
-		"mkdir -p " .. shell_escape(config.cache_dir)
-			.. " && touch " .. shell_escape(stamp)
-			.. " && find -E " .. shell_escape(config.cache_dir)
-			.. " -maxdepth 1 -type f -regex '.*/([0-9a-f]{8}|[0-9a-f]{16})-[0-9]+([.]swift)?'"
-			.. " -atime +7 -delete > /dev/null 2>&1 &"
-	)
-end
-
-local function run_swift_script(source, args)
-	cleanup_old_swift_cache()
-	local executable_path = ensure_swift_binary(source)
-	local script_path = nil
-	local cmd = nil
-
-	if executable_path then
-		cmd = table.concat({
-			swift_env(),
-			shell_escape(executable_path),
-		}, " ")
+	local cmd
+	if ready then
+		cmd = shell_escape(path:gsub("\n$", ""))
 	else
-		script_path = write_temp_file("handoff", ".swift", source)
-		if not script_path then return false end
-		cmd = table.concat({
-			swift_env(),
-			"swift",
-			shell_escape(script_path),
-		}, " ")
+		-- Still allow the Swift interpreter if the cache isn't writable.
+		cmd = "swift " .. shell_escape(assets .. "/" .. name .. ".swift")
 	end
-
-	for _, arg in ipairs(args or {}) do
-		cmd = cmd .. " " .. shell_escape(arg)
+	if name == "airdrop" then
+		cmd = "HANDOFF_AIRDROP_TIMEOUT=" .. shell_escape(config.airdrop_timeout_seconds) .. " " .. cmd
 	end
-
-	-- run_command_capture already redirects stderr into stdout
-	local ok_exec, output = run_command_capture(cmd)
-	if script_path then
-		os.remove(script_path)
+	for _, arg in ipairs(args) do cmd = cmd .. " " .. shell_escape(arg) end
+	local success, output = run_command_capture(cmd)
+	if not success and output ~= "" then
+		notify_error("Swift execution failed:\n" .. trim_output(output, 200), TITLE, 5)
 	end
-
-	if not ok_exec and output and output ~= "" then
-		local trimmed = trim_output(output, 200)
-		if trimmed ~= "" then
-			notify_error("Swift execution failed:\n" .. trimmed, TITLE, 5)
-		end
-	end
-
-	return ok_exec
+	return success
 end
 
 -- 2. Data helpers (CWD & selected items)
@@ -258,93 +160,10 @@ local function get_selected_urls_or_notify()
 end
 
 -- 4. Swift clipboard helpers
-local function set_clipboard_files_swift(file_list)
-	return run_swift_script([[
-		import AppKit
-		import Foundation
-		let pb = NSPasteboard.general
-		pb.clearContents()
-		let fm = FileManager.default
-		let urls = CommandLine.arguments.dropFirst().map { path -> NSURL in
-			var isDir = ObjCBool(false)
-			fm.fileExists(atPath: path, isDirectory: &isDir)
-			return URL(fileURLWithPath: path, isDirectory: isDir.boolValue) as NSURL
-		}
-		let paths = Array(CommandLine.arguments.dropFirst())
-		let fileNamesType = NSPasteboard.PasteboardType(rawValue: "NSFilenamesPboardType")
-
-		var ok = pb.writeObjects(Array(urls))
-		ok = pb.setPropertyList(paths, forType: fileNamesType) || ok
-
-		if paths.count == 1, let first = urls.first as URL? {
-			ok = pb.setString(first.absoluteString, forType: .fileURL) || ok
-		}
-
-		if !ok { exit(1) }
-	]], file_list)
-end
-
 local function copy_file_objects(urls, failure_context)
-	if set_clipboard_files_swift(urls) then return true end
+	if run_swift_script("clipboard", urls) then return true end
 	notify_error(failure_context or "Couldn't copy the selected items to the clipboard.")
 	return false
-end
-
-local function share_via_airdrop_swift(file_list)
-	local swift_source = string.format([[
-		import AppKit
-		import Foundation
-
-		final class AirDropDelegate: NSObject, NSSharingServiceDelegate {
-			private let app: NSApplication
-			private var didFinish = false
-
-			init(app: NSApplication) {
-				self.app = app
-			}
-
-			private func finish() {
-				guard !didFinish else { return }
-				didFinish = true
-				app.stop(nil)
-			}
-
-			func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) {
-				finish()
-			}
-
-			func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: any Error) {
-				finish()
-			}
-		}
-
-		let urls = CommandLine.arguments.dropFirst().map { URL(fileURLWithPath: $0) }
-		guard !urls.isEmpty else { exit(1) }
-
-		let app = NSApplication.shared
-		app.setActivationPolicy(.accessory)
-		app.activate(ignoringOtherApps: true)
-
-		let items: [Any] = urls
-		var service = NSSharingService(named: .sendViaAirDrop)
-		if service == nil {
-			service = NSSharingService.sharingServices(forItems: items).first(where: { $0.title.localizedCaseInsensitiveContains("AirDrop") })
-		}
-
-		guard let service else { exit(2) }
-		guard service.canPerform(withItems: items) else { exit(3) }
-
-		let delegate = AirDropDelegate(app: app)
-		service.delegate = delegate
-
-		Timer.scheduledTimer(withTimeInterval: %d, repeats: false) { _ in
-			app.stop(nil)
-		}
-
-		service.perform(withItems: items)
-		app.run()
-	]], config.airdrop_timeout_seconds)
-	return run_swift_script(swift_source, file_list)
 end
 
 local function open_airdrop_finder(urls)
@@ -357,7 +176,7 @@ local function open_airdrop_finder(urls)
 end
 
 local function share_via_airdrop(urls)
-	if share_via_airdrop_swift(urls) then
+	if run_swift_script("airdrop", urls) then
 		return true
 	end
 
@@ -423,29 +242,24 @@ local function create_zip_file(urls)
 
 	notify("info", "Creating archive...", TITLE, 1)
 
-	-- zip updates an existing archive in place. Reserve a fresh directory atomically.
+	-- Reserve a fresh directory even when two archives have the same display name.
 	local ok, dir, code = run_command_capture("mktemp -d " .. shell_escape(config.archive_dir .. "/handoff.XXXXXXXX"))
 	if not ok then return notify_zip_failure(dir, code) end
 	dir = dir:gsub("\n$", "")
 	local zip_name = build_zip_name(urls, dir)
 
-	local ok_zip, zip_output, zip_code = false, "", nil
-	if #urls == 1 and is_directory(urls[1]) then
-		ok_zip, zip_output, zip_code = run_command_capture(
-			"ditto -c -k --sequesterRsrc --keepParent "
-				.. shell_escape(urls[1]) .. " " .. shell_escape(zip_name)
-		)
-	else
-		local parent = common_parent(urls)
-		local paths_table = {}
-		for _, u in ipairs(urls) do
-			table.insert(paths_table, shell_escape("./" .. u:sub(#parent + 1)))
-		end
-		ok_zip, zip_output, zip_code = run_command_capture(
-			"cd " .. shell_escape(parent ~= "" and parent or ".")
-				.. " && zip -qry -MM " .. shell_escape(zip_name) .. " -- " .. table.concat(paths_table, " ")
-		)
+	local parent = common_parent(urls)
+	local names = {}
+	for _, u in ipairs(urls) do
+		table.insert(names, shell_escape(u:sub(#parent + 1)))
 	end
+	-- NUL-delimited names also handle newlines and literal @archive and -C names.
+	local ok_zip, zip_output, zip_code = run_command_capture(
+		"cd " .. shell_escape(parent ~= "" and parent or ".")
+			.. " && printf '%s\\0' " .. table.concat(names, " ")
+			.. " | COPYFILE_DISABLE=1 LC_ALL=en_US.UTF-8 bsdtar -c --format zip"
+			.. " --no-mac-metadata --options zip:hdrcharset=UTF-8 --null -T - -f " .. shell_escape(zip_name)
+	)
 
 	if not ok_zip then
 		os.remove(zip_name)
@@ -454,7 +268,6 @@ local function create_zip_file(urls)
 		return nil
 	end
 
-	notify("info", "Archive created successfully", TITLE, 2)
 	return zip_name
 end
 
@@ -473,6 +286,23 @@ local function get_share_urls(urls, app_name)
 end
 
 -- 5. Zip helpers
+local function item_count(urls)
+	return #urls == 1 and "1 item" or (#urls .. " items")
+end
+
+local function file_size(path)
+	local file = io.open(path, "rb")
+	if not file then return "" end
+	local bytes = file:seek("end")
+	file:close()
+	if not bytes then return "" end
+	if bytes < 1024 then return " · " .. bytes .. " B" end
+	for _, unit in ipairs({ "KB", "MB", "GB", "TB" }) do
+		bytes = bytes / 1024
+		if bytes < 1024 or unit == "TB" then return string.format(" · %.1f %s", bytes, unit) end
+	end
+end
+
 local function perform_zip_action(urls)
 	local zip_name = create_zip_file(urls)
 	if not zip_name then
@@ -482,7 +312,7 @@ local function perform_zip_action(urls)
 	if not copy_file_objects({ zip_name }, "The archive was created, but couldn't be copied to the clipboard.") then
 		return false
 	end
-
+	notify("info", "ZIP copied · " .. item_count(urls) .. file_size(zip_name))
 	return true
 end
 
@@ -518,12 +348,92 @@ local function perform_extract_action(urls)
 	return true
 end
 
+-- Opening a subprocess before ya.which can swallow a fast third keystroke.
+-- Probe standard bundle locations directly. The picker covers other locations.
+local function installed_label(name)
+	local bundle = name:gsub("%.app/?$", "")
+	local roots = { "/Applications/", "/System/Applications/", "/Applications/Setapp/" }
+	if home then table.insert(roots, home .. "/Applications/") end
+	if bundle:sub(1, 1) == "/" then roots = { "" } end
+	for _, root in ipairs(roots) do
+		local info = io.open(root .. bundle .. ".app/Contents/Info.plist", "rb")
+		if info then
+			info:close()
+			return bundle:match("[^/]+$")
+		end
+	end
+end
+
+local function available_apps(apps)
+	local candidates = {}
+	for key, name in pairs(apps) do
+		local label = installed_label(name)
+		if label then table.insert(candidates, { on = key, desc = label }) end
+	end
+	table.sort(candidates, function(a, b) return a.on < b.on end)
+	return candidates
+end
+
+local function share_menu(urls)
+	local apps = {}
+	for k, v in pairs(config.share_apps) do
+		if k ~= "a" then apps[k] = v end
+	end
+	local candidates = available_apps(apps)
+	for _, app in ipairs(candidates) do app.desc = app.desc .. " · ⌘V" end
+	table.insert(candidates, 1, { on = "a", desc = AIRDROP_LABEL })
+	if not apps.o then table.insert(candidates, { on = "o", desc = "More apps…" }) end
+	local index = ya.which { cands = candidates }
+	if not index then return end
+	local selected = candidates[index]
+	if selected.on == "a" then return share_via_airdrop(urls) end
+
+	local app = apps[selected.on]
+	if not app then
+		local success, output = run_command_capture(
+			[[osascript -e 'POSIX path of (choose application with prompt "Paste files into" as alias)']]
+		)
+		if not success then
+			if not output:find("-128", 1, true) then notify_error("Couldn't open the app picker.") end
+			return
+		end
+		app = output:gsub("/?%s+$", "")
+		if app == "" then return end
+	end
+	local label = (app:match("[^/]+$") or app):gsub("%.app$", "")
+	local share_urls = get_share_urls(urls, app)
+	if not share_urls then return end
+	if not copy_file_objects(share_urls, "Couldn't prepare the selected items for sharing.") then return end
+	if run_command_or_notify("open -a " .. shell_escape(app), "Copied, but couldn't open " .. label .. ".") then
+		notify("info", "Copied · Press ⌘V in " .. label)
+	end
+end
+
 -- Keep existing bindings usable alongside "open_app" for arbitrary macOS apps.
 local editors = {
 	open_vscode = "Visual Studio Code",
 	open_cursor = "Cursor",
 	open_winc = "winc",
 }
+
+local function open_menu()
+	local actions = { c = "open_cursor", v = "open_vscode", w = "open_winc", f = "open_finder" }
+	local candidates = available_apps({ c = editors.open_cursor, v = editors.open_vscode, w = editors.open_winc })
+	for _, app in ipairs(candidates) do
+		if app.on == "v" then app.desc = "VS Code" end
+		if app.on == "w" then app.desc = "Winc" end
+	end
+	table.insert(candidates, 1, { on = "f", desc = "Finder" })
+	table.insert(candidates, { on = "o", desc = "Other app…" })
+	local index = ya.which { cands = candidates }
+	if not index then return end
+	local key = candidates[index].on
+	if key == "o" then
+		ya.emit("shell", { "/bin/zsh -f " .. shell_escape(assets_dir() .. "/open_with.zsh") .. " %s", block = true })
+		return
+	end
+	return actions[key]
+end
 
 return {
 	setup = function(self, opts)
@@ -533,6 +443,10 @@ return {
 	entry = function(self, job)
 		for k, v in pairs(get_options() or {}) do config[k] = v end
 		local action = job.args[1]
+		if action == "open_menu" then
+			action = open_menu()
+			if not action then return end
+		end
 		if action == "open_finder" then
 			run_command_or_notify("open " .. shell_escape(get_open_target()), "Couldn't open the folder in Finder.")
 			return
@@ -554,28 +468,11 @@ return {
 		elseif action == "extract_here" then
 			perform_extract_action(urls)
 		elseif action == "share_menu" then
-			local cands = { { on = "a", desc = AIRDROP_LABEL } }
-			for k, v in pairs(config.share_apps) do
-				if k ~= "a" then table.insert(cands, { on = k, desc = v }) end
-			end
-			table.sort(cands, function(a, b) return a.on < b.on end)
-			local idx = ya.which { cands = cands }
-			if not idx then return end
-			local sel = cands[idx]
-
-			if sel.on == "a" then
-				share_via_airdrop(urls)
-			else
-				local share_urls = get_share_urls(urls, sel.desc)
-				if not share_urls then return end
-				if not copy_file_objects(share_urls, "Couldn't prepare the selected items for sharing.") then return end
-				run_command_or_notify(
-					"open -a " .. shell_escape(sel.desc),
-					"Couldn't open " .. sel.desc .. "."
-				)
-			end
+			share_menu(urls)
 		elseif action == "copy_file" then
-			copy_file_objects(urls, "Couldn't copy the selected items.")
+			if copy_file_objects(urls, "Couldn't copy the selected items.") then
+				notify("info", "Copied " .. item_count(urls) .. " to clipboard")
+			end
 		end
 	end,
 }

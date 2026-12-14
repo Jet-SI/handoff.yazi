@@ -13,7 +13,10 @@
 - [ ] Select two files, hover a third, and try Copy, Archive, Open With and Remote Sync. Only the selected files should be passed along.
 - [ ] Make two archives within a minute and inspect both. Extract beside an existing file and confirm it is unchanged.
 - [ ] Verify Chinese and emoji names with both Python's `zipfile` and macOS extraction tools. Confirm the ZIP size and selection count in the notification.
-- [ ] Check the six default actions in a narrow terminal. Try `\o`, `\s` and the app picker. Cancel each and check that the clipboard is unchanged.
+- [ ] Check the default actions in a narrow terminal. Try `\o`, `\s` and the app picker. Cancel each and check that the clipboard is unchanged.
 - [ ] Configure a share target in `init.lua`. Confirm the first Swift compilation, a cache hit, pasting into a compatible app, and AirDrop cancellation.
 - [ ] Try a test SSH host with a space in the destination. Confirm the upload, copied path, saved destination and cancellation behavior.
+- [ ] Navigate with the arrows and `hjkl`, preview with Space, go back and check cursor restoration. Confirm that Enter only browses and `u` followed by `y` uploads to the current path.
+- [ ] Use two test hosts and verify independent history and favorites. Pin one disposable destination, test `\R`, remove that directory and verify there is no fallback.
+- [ ] Review the file count and size for a folder. Download multiple files into an empty directory, then repeat with a local collision and verify it was preserved.
 - [ ] Verify Finder, an installed editor and an optional `open_app` binding with the cursor on a directory and a file.

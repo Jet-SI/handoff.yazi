@@ -2,233 +2,110 @@
 
 # handoff.yazi
 
-一个面向 macOS 的 [Yazi](https://github.com/sxyazi/yazi) 文件交接工具包。
+在 macOS 的 [Yazi](https://yazi-rs.github.io/) 里复制文件、用隔空投送分享，或通过 SSH 上传到服务器。插件面向本地文件和目录。
 
-`handoff.yazi` 把浏览之后最常发生的动作收拢到一起：把文件作为 macOS 文件对象复制、压缩归档、分享到应用、同步到远端主机，以及用合适的应用打开当前内容。
-
-## 特性亮点
-
-- 将选中项作为原生 macOS 文件对象复制
-- 压缩选中项并复制生成的 zip 文件
-- 把 zip 压缩包解压到它所在的目录
-- 分享文件到 macOS 应用，包括 AirDrop
-- 通过交互式远端选择器使用 `rsync` 上传
-- 在 Finder、VS Code 或 Cursor 中打开当前目录
-- 使用动态 `Open With...` 搜索本机已安装应用
-
-## 它能做什么
-
-- `Copy`
-  - 将选中项复制为文件对象，可以直接粘贴到 Finder 和兼容应用中
-- `Archive`
-  - 为选中项创建 zip 压缩包，并将压缩包作为文件对象复制
-- `Extract`
-  - 把选中的 zip 压缩包解压到它所在的目录
-- `Share`
-  - 将选中项分享到 AirDrop、微信、飞书、Slack 等应用
-- `Remote Sync`
-  - 使用 `rsync` 把选中项上传到远程主机
-  - 记住上一次成功的主机和目标目录
-  - 上传成功后自动复制远端路径
-- `Open`
-  - 在 Finder、VS Code、Cursor 中打开当前目录
-  - 提供一个面向已安装应用的动态 `Open With...` 选择器
-
-## 依赖
-
-- macOS
-- [Yazi](https://github.com/sxyazi/yazi)
-- `swift`
-- `ssh`
-- `rsync`
-- `fzf`
-- `zsh`
+试试用空格选中几个文件，按 `\c`，切到 Finder 后按 ⌘V 粘贴。没有选中项时，插件会使用光标下的文件或目录。
 
 ## 安装
 
-把仓库克隆到 Yazi 的插件目录：
+请使用 macOS 和版本匹配的 `yazi`、`ya`。快捷键已在 Yazi 26.9.1 验证。
 
 ```sh
-git clone git@github.com:FMVPJet/handoff.yazi.git \
-  ~/.config/yazi/plugins/handoff.yazi
+ya pkg add Jet-SI/handoff
+cfg="${YAZI_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/yazi}"
+bash "$cfg/plugins/handoff.yazi/assets/setup.sh"
 ```
 
-或者在支持包管理布局时，使用：
+安装脚本会检查依赖，征得同意后才添加快捷键。重启 Yazi，按 `\` 查看可用操作。也可以把[键位模板](./assets/keymap.toml)里需要的条目复制到 Yazi 的 `keymap.toml`。
+
+- 新建键位文件无需 Python。已有键位文件时，脚本会用 Python 3.11+ 检查重复动作和快捷键冲突，只追加缺少的条目。如果系统没有合适的 Python，或 `prepend_keymap` 使用内联数组，脚本会保留原文件并显示模板位置，供手动添加。
+- **复制、压缩和分享**使用 Swift 与 AppKit。缺少开发工具时可运行 `xcode-select --install`。每个 Swift 辅助程序首次编译可能需要几秒。
+- **打开方式和远程同步**需要 `fzf`、Zsh，可用 `brew install fzf` 安装选择器。远程同步还需要本机有 SSH、rsync，远端也要有 rsync。
+
+<details>
+<summary>通过 Git 手动安装</summary>
 
 ```sh
-ya pkg add FMVPJet/handoff
+cfg="${YAZI_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/yazi}"
+git clone https://github.com/Jet-SI/handoff.yazi.git "$cfg/plugins/handoff.yazi"
+bash "$cfg/plugins/handoff.yazi/assets/setup.sh"
 ```
 
-然后在 `~/.config/yazi/keymap.toml` 中加入这些绑定：
+同一份配置请选择一种安装方式。包管理器用户运行 `ya pkg upgrade` 更新，手动安装用户在插件目录运行 `git pull --ff-only`。如果旧快捷键指向不存在的根目录脚本，请从 [assets/keymap.toml](./assets/keymap.toml) 复制对应的 `run` 行，保留自己的按键。
 
-```toml
-[[mgr.prepend_keymap]]
-on   = [ "\\", "c" ]
-run  = "plugin handoff -- copy_file"
-desc = "Copy"
+</details>
 
-[[mgr.prepend_keymap]]
-on   = [ "\\", "z" ]
-run  = "plugin handoff -- smart_zip"
-desc = "Archive"
+## 快捷键
 
-[[mgr.prepend_keymap]]
-on   = [ "\\", "x" ]
-run  = "plugin handoff -- extract_here"
-desc = "Extract"
+| 按键 | 操作 |
+| --- | --- |
+| `\c` | 将文件对象复制到剪贴板 |
+| `\z` | 新建 ZIP 压缩包并复制 |
+| `\x` | 解压一个 ZIP 到同级目录，保留已有文件 |
+| `\s` | 选择隔空投送或准备粘贴到其他应用 |
+| `\r` | 选择 SSH 主机和目标目录，上传文件 |
+| `\of` | 在 Finder 中打开目录 |
+| `\ov` | 在 Visual Studio Code 中打开目录 |
+| `\oc` | 在 Cursor 中打开目录 |
+| `\oo` | 搜索已安装的应用，打开所选文件 |
 
-[[mgr.prepend_keymap]]
-on   = [ "\\", "s" ]
-run  = "plugin handoff -- share_menu"
-desc = "Share"
+**压缩**会从所选项目最近的共同父目录开始记录路径。选中 `reports/a.csv` 和 `reports/b.csv` 后，ZIP 顶层就是 `a.csv` 和 `b.csv`。不同子目录中的文件会保留相对层级。每次压缩都使用独立临时目录，后续压缩时会清理过期 ZIP，默认保留 24 小时。
 
-[[mgr.prepend_keymap]]
-on   = [ "\\", "r" ]
-run  = "shell '. \"$HOME/.config/yazi/plugins/handoff.yazi/remote_sync.env.sh\" 2>/dev/null || true; /bin/zsh -f \"$HOME/.config/yazi/plugins/handoff.yazi/remote_sync.zsh\" %h %s' --block"
-desc = "Remote Sync"
+**分享**时，隔空投送直接接收原始选中项。选择其他应用时，插件会复制文件并打开应用。请选好会话或文档，再按 ⌘V 粘贴。如果选中项包含目录，插件会先将整组选中项打包。
 
-[[mgr.prepend_keymap]]
-on   = [ "\\", "o", "f" ]
-run  = "plugin handoff -- open_finder"
-desc = "Open in Finder"
+**打开目录**时，光标停在目录上就打开该目录，停在文件上或当前目录为空时打开当前目录。`\oo` 使用选中项，并将上次使用的应用放在列表首位。
 
-[[mgr.prepend_keymap]]
-on   = [ "\\", "o", "v" ]
-run  = "plugin handoff -- open_vscode"
-desc = "Open in VS Code"
+## 个性化配置
 
-[[mgr.prepend_keymap]]
-on   = [ "\\", "o", "c" ]
-run  = "plugin handoff -- open_cursor"
-desc = "Open in Cursor"
-
-[[mgr.prepend_keymap]]
-on   = [ "\\", "o", "o" ]
-run  = "shell '/bin/zsh -f \"$HOME/.config/yazi/plugins/handoff.yazi/open_with.zsh\" %h %s' --block"
-desc = "Open With..."
-```
-
-## 快速开始
-
-1. 在 macOS 上打开 Yazi。
-2. 按 `\`。
-3. 选择一个交接动作：
-   - `c` 复制
-   - `z` 压缩
-   - `x` 解压
-   - `s` 分享
-   - `r` 远程同步
-   - `of` / `ov` / `oc` / `oo` 用应用打开
-
-## 配置
-
-编辑 `config.lua` 来添加或删除分享目标：
+把个人设置放进 Yazi 的 `init.lua`，升级插件时可以保留。所有选项都可省略。`share_apps` 会替换内置应用列表，按键 `a` 留给隔空投送。
 
 ```lua
-return {
-	share_apps = {
-		w = "WeChat",
-		f = "Feishu",
-		d = "DingTalk",
-		t = "Telegram",
-		m = "Mail",
-		s = "Slack",
-		n = "Notes",
-		e = "Evernote",
-	},
+require("handoff"):setup {
+    share_apps = { m = "Mail", s = "Slack", w = "WeChat" },
+    archive_cleanup_minutes = 1440,
+    airdrop_timeout_seconds = 300,
 }
 ```
 
-编辑 `remote_sync.env.sh` 来覆盖依赖环境的远程同步默认值。
+可将 `archive_dir` 和 `cache_dir` 设为专用目录的绝对路径。压缩包默认保存在系统临时目录下，Swift 辅助程序和 Clang 模块默认缓存在 `~/Library/Caches/handoff.yazi`。缺少 `HOME` 时会回退到临时目录。原有 [config.lua](./config.lua) 配置仍然有效，`init.lua` 中的选项优先。
 
-### 配置分层
+想用其他编辑器打开目录，可以在 `keymap.toml` 中添加以下条目。把 `Zed` 换成已安装的应用名称，包含空格的名称请保留引号。
 
-- `config.lua` 用来管理插件层配置，例如分享目标
-- `remote_sync.env.sh` 用来管理 `Remote Sync` 的 shell / 运行时配置
+```toml
+[[mgr.prepend_keymap]]
+on   = [ "\\", "o", "z" ]
+run  = "plugin handoff -- open_app 'Zed'"
+desc = "Open in Zed"
 
-这样可以把 Lua 插件层和 shell 同步层清晰拆开，同时保留明确的配置入口。
-
-## 使用说明
-
-在 Yazi 中按 `\`，然后使用下面这些动作：
-
-| 键位 | 动作 | 说明 |
-| --- | --- | --- |
-| `c` | Copy | 将选中项复制为文件对象 |
-| `z` | Archive | 创建压缩包并复制 |
-| `x` | Extract | 把选中的 `.zip` 解压到同级目录 |
-| `s` | Share | 把选中项分享到应用 |
-| `r` | Remote Sync | 上传选中项到远程主机 |
-| `of` | Open in Finder | 在 Finder 中打开当前目录 |
-| `ov` | Open in VS Code | 在 VS Code 中打开当前目录 |
-| `oc` | Open in Cursor | 在 Cursor 中打开当前目录 |
-| `oo` | Open With... | 使用 `fzf` 选择已安装应用 |
-
-### Share
-
-- AirDrop 会直接使用原始选中项
-- 非 AirDrop 应用在包含目录时会自动收到 zip 压缩包
-
-### Remote Sync
-
-- 使用 `fzf` 选择主机并浏览远程目标目录
-- 记住上一次成功的主机和目录
-- 上传成功后自动把远端路径复制到剪贴板
-- 目前只读取顶层 `~/.ssh/config` 中的 `Host`
-- 暂不展开 `Include`
-
-### Open With
-
-- 使用 `fzf` 搜索已安装的 macOS 应用
-- 优先尝试 Spotlight，不行再回退到常见 app 目录扫描
-- 会记住最近一次使用的应用，并放到列表最前
-- 行为类似 Finder 的 `Open With`
-
-## 调试
-
-`Remote Sync` 默认关闭调试日志。
-
-如需开启：
-
-```sh
-HANDOFF_REMOTE_SYNC_DEBUG=1 yazi
+# 可选的 Winc 快捷键
+[[mgr.prepend_keymap]]
+on   = [ "\\", "o", "w" ]
+run  = "plugin handoff -- open_winc"
+desc = "Open in Winc"
 ```
 
-开启后日志默认写到：
+## 远程同步
 
-```text
-/tmp/handoff-remote-sync-debug.log
-```
+1. 在 `~/.ssh/config` 中配置具体的主机别名。使用 `ssh -o BatchMode=yes my-host true` 验证免交互登录。
+2. 按 `\r` 选择主机。按回车进入目录，选择 `../` 返回上一级，按 Esc 取消。
+3. 确认屏幕上的主机和路径，选择 **[Use this directory]** 开始 rsync 上传。目标目录下的同名文件可能会被更新。
 
-### Remote Sync 环境变量覆盖
+主机列表支持一行多个 `Host` 别名、`Include` 通配符和最多八层嵌套引用。解析时会跳过注释、通配主机名和否定规则。列表不会计算 SSH 条件规则，远程目录名暂不支持制表符和换行符。
 
-`Remote Sync` 采用动态默认值，也可以通过环境变量覆盖：
+插件优先打开上次成功上传的目录。没有历史记录时，会依次尝试远端家目录下与本地当前目录同名的文件夹、远端家目录。单项上传成功后复制远端项目路径，多项上传则复制目标目录。
 
-- `HANDOFF_HOME`
-  - 覆盖脚本使用的 home 目录
-- `HANDOFF_SSH_CONFIG_PATH`
-  - 覆盖 SSH 配置文件路径
-- `HANDOFF_STATE_ROOT`
-  - 覆盖保存同步状态的根目录
-- `HANDOFF_REMOTE_SYNC_DEBUG_LOG`
-  - 覆盖调试日志文件路径
+在启动 Yazi 前设置以下环境变量。原有 `SMART_ACTION_*` 变量仍然兼容。
 
-建议把这些值写进 `remote_sync.env.sh`。
+| 环境变量 | 用途 |
+| --- | --- |
+| `HANDOFF_SSH_CONFIG_PATH` | 指定主机列表、SSH 和 rsync 使用的 SSH 配置文件 |
+| `HANDOFF_HOME` | 指定查找 SSH 配置和本地状态时使用的家目录 |
+| `HANDOFF_STATE_ROOT` | 指定保存最近主机、目录和应用的 `yazi/handoff/` 的父目录 |
+| `HANDOFF_REMOTE_SYNC_DEBUG` | 设为 `1` 后记录主机和路径信息 |
+| `HANDOFF_REMOTE_SYNC_DEBUG_LOG` | 指定日志路径，默认在系统临时目录下的 `handoff-remote-sync-debug.log` |
 
-为了迁移兼容，旧的 `SMART_ACTION_*` 环境变量仍然可用。
+## 参与开发
 
-## 限制
+在 macOS 上准备 Python 3.11+、Lua、Git 和 Yazi，运行 `python3 -B -m unittest discover -s tests -v`。测试使用临时配置和本地模拟的 SSH 连接。需要手动验证的项目见[发布检查清单](./RELEASE_CHECKLIST.md)。
 
-- 当前实现偏向 macOS
-- `Remote Sync` 目前只读取顶层 `~/.ssh/config` 中的 host
-- 分享和剪贴板行为主要围绕 macOS 应用工作流设计
-
-## 建议补充到 GitHub 的内容
-
-- 加一个 `Remote Sync` 的短 GIF
-- 加一个 `Open With...` 的短 GIF
-- 添加 `yazi`、`yazi-plugin`、`macos`、`clipboard`、`rsync` 等 topics
-
-## License
-
-[MIT](./LICENSE)
+[MIT 许可证](./LICENSE)

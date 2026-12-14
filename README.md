@@ -2,232 +2,110 @@ English | [简体中文](./README.zh-CN.md)
 
 # handoff.yazi
 
-A macOS-focused file handoff toolkit for [Yazi](https://github.com/sxyazi/yazi).
+Copy files from [Yazi](https://yazi-rs.github.io/) into Finder, share them through AirDrop, or upload them over SSH. Handoff works with local files on macOS.
 
-`handoff.yazi` collects the file actions that usually happen after browsing: copying files as macOS file objects, archiving, sharing to apps, syncing to remote hosts, and opening items with the right tool.
+Select files with Space, press `\c`, then paste in Finder with ⌘V. With no selection, Handoff uses the item under the cursor.
 
-## Highlights
+## Install
 
-- Copy selected items as native macOS file objects
-- Archive items and copy the resulting zip file
-- Share files to macOS apps, including AirDrop
-- Upload files with `rsync` through an interactive remote picker
-- Open directories in Finder, VS Code, or Cursor
-- Search installed macOS apps with `Open With...`
-
-## What It Does
-
-- `Copy`
-  - Copies selected items as file objects, so they can be pasted into Finder and compatible apps
-- `Archive`
-  - Creates a zip archive from selected items and copies the archive as a file object
-- `Extract`
-  - Extracts a zip archive to the current directory
-- `Share`
-  - Shares selected items to apps such as AirDrop, WeChat, Feishu, Slack, and others
-- `Remote Sync`
-  - Uploads selected items to a remote host with `rsync`
-  - Remembers the last successful host and destination
-  - Copies the uploaded remote path after a successful sync
-- `Open`
-  - Opens the current directory in Finder, VS Code, or Cursor
-  - Includes a dynamic `Open With...` picker for installed macOS apps
-
-## Requirements
-
-- macOS
-- [Yazi](https://github.com/sxyazi/yazi)
-- `swift`
-- `ssh`
-- `rsync`
-- `fzf`
-- `zsh`
-
-## Installation
-
-Clone the repository into your Yazi plugins directory:
+Start with macOS and a recent matching pair of `yazi` and `ya`. The shortcuts were tested with Yazi 26.9.1.
 
 ```sh
-git clone git@github.com:FMVPJet/handoff.yazi.git \
-  ~/.config/yazi/plugins/handoff.yazi
+ya pkg add Jet-SI/handoff
+cfg="${YAZI_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/yazi}"
+bash "$cfg/plugins/handoff.yazi/assets/setup.sh"
 ```
 
-Or, once the repository is published in a package-friendly layout, install it with:
+The installer checks dependencies and asks before adding shortcuts. Restart Yazi and press `\` to see them. You can also copy individual entries from [the keymap](./assets/keymap.toml) into your Yazi `keymap.toml`.
+
+- A new keymap needs no Python. For an existing keymap, Python 3.11+ lets setup check for duplicate actions and conflicting keys before appending missing entries. If Python is unavailable or your keymap uses an inline `prepend_keymap` array, setup leaves the file untouched and prints the template path for manual editing.
+- **Copy, Archive and Share** use Swift and AppKit. Install Apple's Command Line Tools with `xcode-select --install` if needed. The first use of each Swift helper can take a few seconds.
+- **Open With and Remote Sync** use `fzf` and Zsh. Install the picker with `brew install fzf`. Remote Sync also needs SSH and rsync on the Mac and rsync on the destination.
+
+<details>
+<summary>Install from Git instead</summary>
 
 ```sh
-ya pkg add FMVPJet/handoff
+cfg="${YAZI_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/yazi}"
+git clone https://github.com/Jet-SI/handoff.yazi.git "$cfg/plugins/handoff.yazi"
+bash "$cfg/plugins/handoff.yazi/assets/setup.sh"
 ```
 
-Add these key bindings to `~/.config/yazi/keymap.toml`:
+Choose one installation method per profile. Update package installations with `ya pkg upgrade`, or use `git pull --ff-only` in a Git checkout. If an old shortcut points to a missing root-level script, replace its `run` line with the one in [assets/keymap.toml](./assets/keymap.toml). Keep your preferred keys.
 
-```toml
-[[mgr.prepend_keymap]]
-on   = [ "\\", "c" ]
-run  = "plugin handoff -- copy_file"
-desc = "Copy"
+</details>
 
-[[mgr.prepend_keymap]]
-on   = [ "\\", "z" ]
-run  = "plugin handoff -- smart_zip"
-desc = "Archive"
+## Shortcuts
 
-[[mgr.prepend_keymap]]
-on   = [ "\\", "x" ]
-run  = "plugin handoff -- extract_here"
-desc = "Extract"
+| Keys | Action |
+| --- | --- |
+| `\c` | Copy native file objects to the clipboard |
+| `\z` | Create a fresh ZIP and copy it |
+| `\x` | Extract one ZIP beside the archive, keeping existing files |
+| `\s` | Choose AirDrop or an app to paste into |
+| `\r` | Pick an SSH host and destination, then upload |
+| `\of` | Open a folder in Finder |
+| `\ov` | Open a folder in Visual Studio Code |
+| `\oc` | Open a folder in Cursor |
+| `\oo` | Search installed apps and open the selected files |
 
-[[mgr.prepend_keymap]]
-on   = [ "\\", "s" ]
-run  = "plugin handoff -- share_menu"
-desc = "Share"
+**Archive** stores paths relative to the closest shared parent. Selecting `reports/a.csv` and `reports/b.csv` puts `a.csv` and `b.csv` at the root of the ZIP. Separate subfolders keep their names. Each archive gets its own temporary directory. The next archive operation cleans up old ZIPs after 24 hours by default.
 
-[[mgr.prepend_keymap]]
-on   = [ "\\", "r" ]
-run  = "shell '. \"$HOME/.config/yazi/plugins/handoff.yazi/remote_sync.env.sh\" 2>/dev/null || true; /bin/zsh -f \"$HOME/.config/yazi/plugins/handoff.yazi/remote_sync.zsh\" %h %s' --block"
-desc = "Remote Sync"
+**Share** sends the original selection to AirDrop. For other apps, Handoff copies the files and opens the app. Choose a conversation or document and press ⌘V. A selection containing a folder is zipped first.
 
-[[mgr.prepend_keymap]]
-on   = [ "\\", "o", "f" ]
-run  = "plugin handoff -- open_finder"
-desc = "Open in Finder"
+**Folder shortcuts** target the directory under the cursor, or the current directory when hovering a file or an empty view. Open With uses the selection and puts the last used app first.
 
-[[mgr.prepend_keymap]]
-on   = [ "\\", "o", "v" ]
-run  = "plugin handoff -- open_vscode"
-desc = "Open in VS Code"
+## Customize
 
-[[mgr.prepend_keymap]]
-on   = [ "\\", "o", "c" ]
-run  = "plugin handoff -- open_cursor"
-desc = "Open in Cursor"
-
-[[mgr.prepend_keymap]]
-on   = [ "\\", "o", "o" ]
-run  = "shell '/bin/zsh -f \"$HOME/.config/yazi/plugins/handoff.yazi/open_with.zsh\" %h %s' --block"
-desc = "Open With..."
-```
-
-## Quick Start
-
-1. Open Yazi on macOS.
-2. Press `\`.
-3. Choose one of the handoff actions:
-   - `c` to copy
-   - `z` to archive
-   - `x` to extract
-   - `s` to share
-   - `r` to sync remotely
-   - `of` / `ov` / `oc` / `oo` to open with apps
-
-## Configuration
-
-Edit `config.lua` to add or remove share targets:
+Keep personal settings in Yazi's `init.lua` so package upgrades preserve them. All settings are optional. Setting `share_apps` replaces the bundled app list. The key `a` is reserved for AirDrop.
 
 ```lua
-return {
-	share_apps = {
-		w = "WeChat",
-		f = "Feishu",
-		d = "DingTalk",
-		t = "Telegram",
-		m = "Mail",
-		s = "Slack",
-		n = "Notes",
-		e = "Evernote",
-	},
+require("handoff"):setup {
+    share_apps = { m = "Mail", s = "Slack", w = "WeChat" },
+    archive_cleanup_minutes = 1440,
+    airdrop_timeout_seconds = 300,
 }
 ```
 
-Edit `remote_sync.env.sh` to override environment-dependent remote sync defaults.
+You can set `archive_dir` and `cache_dir` to dedicated absolute paths. By default archives use the system temporary directory. Swift helpers and their Clang modules use `~/Library/Caches/handoff.yazi` with a temporary fallback when `HOME` is missing. Existing [config.lua](./config.lua) settings still work. Options in `init.lua` take priority.
 
-### Configuration Split
+To bind another installed editor, add an entry to `keymap.toml`. Replace `Zed` with the app name. Quote names containing spaces inside the command.
 
-- Use `config.lua` for plugin-facing settings such as share targets
-- Use `remote_sync.env.sh` for shell/runtime settings used by `Remote Sync`
+```toml
+[[mgr.prepend_keymap]]
+on   = [ "\\", "o", "z" ]
+run  = "plugin handoff -- open_app 'Zed'"
+desc = "Open in Zed"
 
-This keeps the Lua plugin layer and the shell sync layer decoupled while still giving each of them a clear configuration entry point.
-
-## Usage
-
-Press `\` in Yazi, then use one of the following actions:
-
-| Key | Action | Description |
-| --- | --- | --- |
-| `c` | Copy | Copy the selected items as file objects |
-| `z` | Archive | Create an archive and copy it |
-| `x` | Extract | Extract a selected `.zip` next to itself |
-| `s` | Share | Share the selected items to an app |
-| `r` | Remote Sync | Upload the selected items to a remote host |
-| `of` | Open in Finder | Open the current directory in Finder |
-| `ov` | Open in VS Code | Open the current directory in VS Code |
-| `oc` | Open in Cursor | Open the current directory in Cursor |
-| `oo` | Open With... | Choose an installed app with `fzf` |
-
-### Share
-
-- AirDrop uses the original selected items
-- Non-AirDrop apps automatically receive a zip archive when directories are included
-
-### Remote Sync
-
-- Uses `fzf` to choose a host and browse the remote destination
-- Remembers the last successful host and destination
-- Copies the uploaded remote path to the clipboard after a successful sync
-- Reads `Host` entries from the top-level `~/.ssh/config` file only
-- `Include` directives are not expanded yet
-
-### Open With
-
-- Uses `fzf` to search installed macOS applications
-- Tries Spotlight first and falls back to scanning common app folders
-- Remembers the most recently used app and moves it to the top of the list
-- Opens the selected items with the chosen app, similar to Finder's `Open With`
-
-## Debugging
-
-`Remote Sync` logging is off by default.
-
-To enable debug logging:
-
-```sh
-HANDOFF_REMOTE_SYNC_DEBUG=1 yazi
+# Optional shortcut for Winc
+[[mgr.prepend_keymap]]
+on   = [ "\\", "o", "w" ]
+run  = "plugin handoff -- open_winc"
+desc = "Open in Winc"
 ```
 
-When enabled, logs are written to:
+## Remote Sync
 
-```text
-/tmp/handoff-remote-sync-debug.log
-```
+1. Add a concrete alias to `~/.ssh/config`. Check that `ssh -o BatchMode=yes my-host true` succeeds. The picker requires non-interactive SSH authentication.
+2. Press `\r`, choose a host, and browse with Enter. Use `../` to go up. Escape cancels.
+3. Check the displayed host and path before choosing **[Use this directory]**. This starts an rsync upload. Matching files at the destination may be updated.
 
-### Remote Sync Environment Overrides
+The picker lists aliases from `Host` lines and follows nested `Include` files up to eight levels, including globs. It skips wildcard aliases, negations and comments. It does not evaluate conditional SSH rules. Destination names containing tabs or newlines are unsupported.
 
-`Remote Sync` uses dynamic defaults and can also be overridden with environment variables:
+Handoff remembers the last successful destination. Otherwise it tries a remote folder named after the current local folder, then the remote home directory. After upload it copies the remote item path for a single source or the destination directory for multiple sources.
 
-- `HANDOFF_HOME`
-  - Override the home directory used by the script
-- `HANDOFF_SSH_CONFIG_PATH`
-  - Override the SSH config file path
-- `HANDOFF_STATE_ROOT`
-  - Override the root directory used for saved sync state
-- `HANDOFF_REMOTE_SYNC_DEBUG_LOG`
-  - Override the debug log file path
+Set environment variables in your shell before starting Yazi. Older `SMART_ACTION_*` variables are still accepted.
 
-The recommended place to set these values is `remote_sync.env.sh`.
+| Variable | Purpose |
+| --- | --- |
+| `HANDOFF_SSH_CONFIG_PATH` | SSH config used by the picker, SSH and rsync |
+| `HANDOFF_HOME` | Home directory for finding the SSH config and local state |
+| `HANDOFF_STATE_ROOT` | Parent of `yazi/handoff/` for saved destinations and apps |
+| `HANDOFF_REMOTE_SYNC_DEBUG` | Set to `1` to log host and path information |
+| `HANDOFF_REMOTE_SYNC_DEBUG_LOG` | Log path, defaulting to `handoff-remote-sync-debug.log` in the system temporary directory |
 
-Legacy `SMART_ACTION_*` environment variables are still accepted for backward compatibility during migration.
+## Contributing
 
-## Limitations
+Run `python3 -B -m unittest discover -s tests -v` on macOS with Python 3.11+, Lua, Git and Yazi. Tests use temporary profiles and a local SSH substitute. See the [release checklist](./RELEASE_CHECKLIST.md) for manual verification.
 
-- macOS-oriented implementation
-- Remote Sync currently reads only top-level `~/.ssh/config` host entries
-- Sharing and clipboard behavior are designed for macOS app workflows
-
-## Suggested GitHub Extras
-
-- Add a short GIF for `Remote Sync`
-- Add a short GIF for `Open With...`
-- Add repository topics such as `yazi`, `yazi-plugin`, `macos`, `clipboard`, and `rsync`
-
-## License
-
-[MIT](./LICENSE)
+[MIT license](./LICENSE)

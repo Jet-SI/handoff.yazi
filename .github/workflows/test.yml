@@ -1,0 +1,30 @@
+name: Test on macOS
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - run: brew install lua yazi shellcheck
+      - name: Check plugin and scripts
+        run: |
+          luac -p main.lua
+          luac -p config.lua
+          for file in *.zsh assets/*.zsh; do zsh -fn "$file"; done
+          bash -n assets/setup.sh
+          shellcheck assets/setup.sh
+          ya --version
+      - run: python3 -B -m unittest discover -s tests -v

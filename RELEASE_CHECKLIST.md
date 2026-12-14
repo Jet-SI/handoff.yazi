@@ -1,39 +1,16 @@
-# Release Checklist
+# Release checklist
 
-Use this before publishing `handoff.yazi` to GitHub.
+## Automated checks
 
-## Repo Readiness
+- [ ] Run `python3 -B -m unittest discover -s tests -v` on macOS with Python 3.11+, Lua, Git and Yazi installed.
+- [ ] Verify the package test ran without skipping. It installs a local Git fixture through `ya pkg add` with network transports disabled.
+- [ ] Check that the macOS workflow is green and both READMEs match `assets/keymap.toml`.
 
-- Confirm the repository name is final
-- Confirm the public plugin name should remain `handoff.yazi`
-- Make sure the README matches the current behavior exactly
-- Decide whether any compatibility shims should remain public
+## Manual checks in a disposable Yazi profile
 
-## Local Verification
-
-- Test `\c` with files and folders
-- Test `\z` with files, folders, and mixed selections
-- Test `\s` with both AirDrop and non-AirDrop targets
-- Test `\r` against a real SSH host
-- Test `\oo` with `fzf`
-- Test that successful remote sync copies the expected remote path
-
-## Docs
-
-- Add at least one screenshot or GIF
-- Mention macOS scope clearly
-- Mention `fzf`, `swift`, and `rsync` as real dependencies
-- Keep the exact `keymap.toml` snippet in the README
-
-## Publish Hygiene
-
-- Check for hard-coded personal paths
-- Check for leftover debug files or local editor files
-- Check that `LICENSE` is present
-- Check that README links still work after publishing
-
-## Nice-to-Have Before First Release
-
-- Add a short demo GIF for `Remote Sync`
-- Add a short demo GIF for `Share`
-- Add a short roadmap section
+- [ ] Install from a clean checkout and from the package manager. Run setup twice and keep any custom bindings.
+- [ ] Select two files, hover a third, and try Copy, Archive, Open With and Remote Sync. Only the selected files should be passed along.
+- [ ] Make two archives within a minute and inspect both. Extract beside an existing file and confirm it is unchanged.
+- [ ] Configure a share target in `init.lua`. Confirm the first Swift compilation, a cache hit, pasting into a compatible app, and AirDrop cancellation.
+- [ ] Try a test SSH host with a space in the destination. Confirm the upload, copied path, saved destination and cancellation behavior.
+- [ ] Verify Finder, an installed editor and an optional `open_app` binding with the cursor on a directory and a file.

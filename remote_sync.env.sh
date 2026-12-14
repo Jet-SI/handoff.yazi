@@ -1,11 +1,7 @@
 # handoff.yazi remote sync environment overrides
 #
-# This file is sourced by the `\r` key binding before `remote_sync.zsh` runs.
-# Uncomment and customize any variable you want to override.
-#
-# Recommended approach:
-# - Keep app/share settings in `config.lua`
-# - Keep remote sync environment overrides in this file
+# Older Git-install key bindings source this file. For new installations,
+# export the options you need in your shell profile before launching Yazi.
 
 # export HANDOFF_HOME="$HOME"
 # export HANDOFF_SSH_CONFIG_PATH="$HOME/.ssh/config"

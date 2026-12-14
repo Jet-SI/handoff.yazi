@@ -1,18 +1,18 @@
--- ~/.config/yazi/plugins/handoff.yazi/main.lua
-
 -- 1. Load external config (optional)
-local default_config = {
-	share_apps = { w = "WeChat", f = "Feishu" },
-	-- Kept out of /tmp: macOS's tmp_cleaner empties /tmp daily, which forced a
-	-- cold Swift/Clang compile (5-30s) the next time AirDrop was used.
-	cache_dir = os.getenv("HOME") .. "/Library/Caches/handoff.yazi",
-	archive_dir = "/tmp/handoff-archive",
+local home = os.getenv("HOME")
+local tmp = (os.getenv("TMPDIR") or ""):gsub("/+$", "")
+if tmp == "" then tmp = "/tmp" end
+local config = {
+	share_apps = { m = "Mail", n = "Notes" },
+	-- macOS periodically removes old temporary files. Keep compiled helpers between uses.
+	cache_dir = home and home ~= "" and (home .. "/Library/Caches/handoff.yazi")
+		or (tmp .. "/handoff-swift-cache"),
+	archive_dir = tmp .. "/handoff-archive",
 	archive_cleanup_minutes = 1440,
 	airdrop_timeout_seconds = 300,
 }
-local config = default_config
 local ok, custom_config = pcall(require, "handoff.config")
-if ok and custom_config then
+if ok and type(custom_config) == "table" then
 	-- Merge custom config with defaults
 	for k, v in pairs(custom_config) do
 		config[k] = v
@@ -22,19 +22,17 @@ end
 local TITLE = "Handoff"
 local AIRDROP_LABEL = "AirDrop"
 
--- Initialize from config
-local SWIFT_CACHE_DIR = config.cache_dir
-local ZIP_TEMP_DIR = config.archive_dir
-local ARCHIVE_CLEANUP_MINUTES = config.archive_cleanup_minutes
-local AIRDROP_TIMEOUT_SECONDS = config.airdrop_timeout_seconds
+-- init.lua lives outside the plugin, so user settings survive ya pkg upgrade.
+local get_options = ya.sync(function(state) return state.options end)
 
 local function shell_escape(value)
 	-- Escape single quotes for shell: replace ' with '"'"'
 	return "'" .. tostring(value):gsub("'", "'\"'\"'") .. "'"
 end
 
-local SWIFT_ENV_PREFIX = "CLANG_MODULE_CACHE_PATH="
-	.. shell_escape(SWIFT_CACHE_DIR .. "/clang-module-cache")
+local function swift_env()
+	return "CLANG_MODULE_CACHE_PATH=" .. shell_escape(config.cache_dir .. "/clang-module-cache")
+end
 
 local function command_succeeded(ok, _, code)
 	if type(ok) == "number" then return ok == 0 end
@@ -123,13 +121,13 @@ local function hash_source(source)
 end
 
 local function ensure_swift_binary(source)
-	if not run_command("mkdir -p " .. shell_escape(SWIFT_CACHE_DIR)) then
+	if not run_command("mkdir -p " .. shell_escape(config.cache_dir)) then
 		return nil
 	end
 
 	local cache_key = hash_source(source)
-	local script_path = SWIFT_CACHE_DIR .. "/" .. cache_key .. ".swift"
-	local binary_path = SWIFT_CACHE_DIR .. "/" .. cache_key
+	local script_path = config.cache_dir .. "/" .. cache_key .. ".swift"
+	local binary_path = config.cache_dir .. "/" .. cache_key
 
 	if file_exists(binary_path) then
 		return binary_path
@@ -142,9 +140,9 @@ local function ensure_swift_binary(source)
 		script_file:close()
 	end
 
-	notify("info", "Compiling Swift helper (first use only)...", TITLE, 5)
+	notify("info", "Compiling Swift helper...", TITLE, 5)
 	local compile_cmd = table.concat({
-		SWIFT_ENV_PREFIX,
+		swift_env(),
 		"swiftc -O",
 		shell_escape(script_path),
 		"-o",
@@ -160,21 +158,39 @@ local function ensure_swift_binary(source)
 	return nil
 end
 
+-- Drop compiled Swift binaries that haven't been used in a week.
+-- Guarded by a stamp file so this runs at most once a day, regardless of
+-- how many actions are invoked in between.
+local function cleanup_old_swift_cache()
+	local stamp = config.cache_dir .. "/.last-sweep"
+	if file_exists(stamp) and run_command("find " .. shell_escape(stamp) .. " -mmin -1440 | grep -q . 2>/dev/null") then
+		return
+	end
+	run_command(
+		"mkdir -p " .. shell_escape(config.cache_dir)
+			.. " && touch " .. shell_escape(stamp)
+			.. " && find -E " .. shell_escape(config.cache_dir)
+			.. " -maxdepth 1 -type f -regex '.*/([0-9a-f]{8}|[0-9a-f]{16})-[0-9]+([.]swift)?'"
+			.. " -atime +7 -delete > /dev/null 2>&1 &"
+	)
+end
+
 local function run_swift_script(source, args)
+	cleanup_old_swift_cache()
 	local executable_path = ensure_swift_binary(source)
 	local script_path = nil
 	local cmd = nil
 
 	if executable_path then
 		cmd = table.concat({
-			SWIFT_ENV_PREFIX,
+			swift_env(),
 			shell_escape(executable_path),
 		}, " ")
 	else
 		script_path = write_temp_file("handoff", ".swift", source)
 		if not script_path then return false end
 		cmd = table.concat({
-			SWIFT_ENV_PREFIX,
+			swift_env(),
 			"swift",
 			shell_escape(script_path),
 		}, " ")
@@ -201,10 +217,18 @@ local function run_swift_script(source, args)
 end
 
 -- 2. Data helpers (CWD & selected items)
-local get_cwd = ya.sync(function() return tostring(cx.active.current.cwd) end)
+-- Open the hovered directory, or the current directory when hovering a file.
+local get_open_target = ya.sync(function()
+	local h = cx.active.current.hovered
+	if h and h.cha.is_dir then return tostring(h.url) end
+	return tostring(cx.active.current.cwd)
+end)
 local get_selected_urls = ya.sync(function()
 	local urls = {}
-	for _, u in pairs(cx.active.selected) do table.insert(urls, tostring(u)) end
+	-- Current Yazi returns File objects. Older versions supplied URLs directly.
+	for _, file in pairs(cx.active.selected) do
+		table.insert(urls, tostring(file.url or file))
+	end
 	if #urls == 0 then
 		local h = cx.active.current.hovered
 		if h then table.insert(urls, tostring(h.url)) end
@@ -319,7 +343,7 @@ local function share_via_airdrop_swift(file_list)
 
 		service.perform(withItems: items)
 		app.run()
-	]], AIRDROP_TIMEOUT_SECONDS)
+	]], config.airdrop_timeout_seconds)
 	return run_swift_script(swift_source, file_list)
 end
 
@@ -347,42 +371,39 @@ local function share_via_airdrop(urls)
 end
 
 local function ensure_zip_temp_dir()
-	if run_command("mkdir -p " .. shell_escape(ZIP_TEMP_DIR)) then return true end
+	if run_command("mkdir -p " .. shell_escape(config.archive_dir)) then return true end
 	notify_error("Couldn't create the temporary archive folder.", TITLE, 6)
 	return false
 end
 
 local function cleanup_old_zip_artifacts()
-	-- Run cleanup in background to avoid blocking
+	-- Only clean our own temporary subdirectories, even with a custom archive_dir.
 	run_command(
-		"find " .. shell_escape(ZIP_TEMP_DIR)
-			.. " -type f -name '*_[0-1][0-9][0-3][0-9]_[0-2][0-9][0-5][0-9].zip'"
-			.. " -mmin +" .. tostring(ARCHIVE_CLEANUP_MINUTES) .. " -delete > /dev/null 2>&1 &"
+		"find " .. shell_escape(config.archive_dir)
+			.. " -maxdepth 2 -depth \\( -type f -path '*/handoff.????????/*.zip'"
+			.. string.format(" -mmin +%d", config.archive_cleanup_minutes)
+			.. " -o -type d -name 'handoff.????????' -empty -mmin +1 \\)"
+			.. " -delete > /dev/null 2>&1 &"
 	)
 end
 
--- Drop compiled Swift binaries that haven't been used in a week.
--- Guarded by a stamp file so this runs at most once a day, regardless of
--- how many actions are invoked in between.
-local function cleanup_old_swift_cache()
-	local stamp = SWIFT_CACHE_DIR .. "/.last-sweep"
-	if file_exists(stamp) and run_command("find " .. shell_escape(stamp) .. " -mmin -1440 | grep -q . 2>/dev/null") then
-		return
-	end
-	run_command(
-		"mkdir -p " .. shell_escape(SWIFT_CACHE_DIR)
-			.. " && touch " .. shell_escape(stamp)
-			.. " && find " .. shell_escape(SWIFT_CACHE_DIR)
-			.. " -maxdepth 1 -type f ! -name '.last-sweep' -atime +7 -delete > /dev/null 2>&1 &"
-	)
-end
-
-local function build_zip_name(urls)
+local function build_zip_name(urls, dir)
 	local base_name = "Archive"
 	if #urls == 1 then
 		base_name = (urls[1]:match("([^/]+)/*$") or "Archive"):gsub("%s+", "_")
 	end
-	return string.format("%s/%s_%s.zip", ZIP_TEMP_DIR, base_name, os.date("%m%d_%H%M"))
+	return string.format("%s/%s_%s.zip", dir, base_name, os.date("%m%d_%H%M"))
+end
+
+-- Paths are absolute local Yazi URLs. Only strip whole path components.
+local function common_parent(urls)
+	local parent = urls[1]:match("^(.*/)") or ""
+	for _, url in ipairs(urls) do
+		while url:sub(1, #parent) ~= parent do
+			parent = parent:sub(1, -2):match("^(.*/)") or ""
+		end
+	end
+	return parent
 end
 
 local function notify_zip_failure(output, code)
@@ -398,35 +419,37 @@ end
 local function create_zip_file(urls)
 	if #urls == 0 then return false end
 	if not ensure_zip_temp_dir() then return false end
+	cleanup_old_zip_artifacts()
 
 	notify("info", "Creating archive...", TITLE, 1)
 
-	local zip_name = build_zip_name(urls)
+	-- zip updates an existing archive in place. Reserve a fresh directory atomically.
+	local ok, dir, code = run_command_capture("mktemp -d " .. shell_escape(config.archive_dir .. "/handoff.XXXXXXXX"))
+	if not ok then return notify_zip_failure(dir, code) end
+	dir = dir:gsub("\n$", "")
+	local zip_name = build_zip_name(urls, dir)
 
 	local ok_zip, zip_output, zip_code = false, "", nil
-	if #urls == 1 then
-		if is_directory(urls[1]) then
-			ok_zip, zip_output, zip_code = run_command_capture(
-				"ditto -c -k --sequesterRsrc --keepParent "
-					.. shell_escape(urls[1]) .. " " .. shell_escape(zip_name)
-			)
-		else
-			local parent_dir = urls[1]:match("^(.*)/[^/]+/*$") or "."
-			local file_name = urls[1]:match("([^/]+)/*$") or ""
-			ok_zip, zip_output, zip_code = run_command_capture(
-				"cd " .. shell_escape(parent_dir)
-					.. " && zip -q " .. shell_escape(zip_name) .. " -- " .. shell_escape(file_name)
-			)
-		end
-	else
-		local paths_table = {}
-		for _, u in ipairs(urls) do table.insert(paths_table, shell_escape(u)) end
+	if #urls == 1 and is_directory(urls[1]) then
 		ok_zip, zip_output, zip_code = run_command_capture(
-			"zip -qr " .. shell_escape(zip_name) .. " -- " .. table.concat(paths_table, " ")
+			"ditto -c -k --sequesterRsrc --keepParent "
+				.. shell_escape(urls[1]) .. " " .. shell_escape(zip_name)
+		)
+	else
+		local parent = common_parent(urls)
+		local paths_table = {}
+		for _, u in ipairs(urls) do
+			table.insert(paths_table, shell_escape("./" .. u:sub(#parent + 1)))
+		end
+		ok_zip, zip_output, zip_code = run_command_capture(
+			"cd " .. shell_escape(parent ~= "" and parent or ".")
+				.. " && zip -qry -MM " .. shell_escape(zip_name) .. " -- " .. table.concat(paths_table, " ")
 		)
 	end
 
 	if not ok_zip then
+		os.remove(zip_name)
+		os.remove(dir)
 		notify_zip_failure(zip_output, zip_code)
 		return nil
 	end
@@ -441,7 +464,6 @@ local function get_share_urls(urls, app_name)
 	end
 
 	if any_directory(urls) then
-		cleanup_old_zip_artifacts()
 		local zip_name = create_zip_file(urls)
 		if not zip_name then return nil end
 		return { zip_name }
@@ -471,7 +493,7 @@ local function perform_extract_action(urls)
 	end
 
 	local archive = urls[1]
-	if not archive:match("%.zip$") then
+	if not archive:lower():match("%.zip$") then
 		notify_warn("Only .zip files are supported for extraction.", TITLE)
 		return false
 	end
@@ -479,7 +501,7 @@ local function perform_extract_action(urls)
 	local dest = archive:match("^(.*)/[^/]+$") or "."
 	notify("info", "Extracting archive...", TITLE, 1)
 
-	local extract_cmd = "unzip -q " .. shell_escape(archive) .. " -d " .. shell_escape(dest) .. " 2>&1"
+	local extract_cmd = "unzip -nq " .. shell_escape(archive) .. " -d " .. shell_escape(dest)
 	local ok_extract, output, code = run_command_capture(extract_cmd)
 
 	if not ok_extract then
@@ -492,70 +514,68 @@ local function perform_extract_action(urls)
 		return false
 	end
 
-	notify("info", "Archive extracted successfully", TITLE, 2)
+	notify("info", "Extraction complete. Existing files were kept.", TITLE, 2)
 	return true
 end
 
+-- Keep existing bindings usable alongside "open_app" for arbitrary macOS apps.
+local editors = {
+	open_vscode = "Visual Studio Code",
+	open_cursor = "Cursor",
+	open_winc = "winc",
+}
+
 return {
+	setup = function(self, opts)
+		self.options = opts
+	end,
+
 	entry = function(self, job)
+		for k, v in pairs(get_options() or {}) do config[k] = v end
 		local action = job.args[1]
-
-		-- Sweep stale Swift binaries at most once a day (non-blocking)
-		cleanup_old_swift_cache()
-
-		-- Directory-level actions
-		if action == "open_vscode" then
-			local cwd = get_cwd()
+		if action == "open_finder" then
+			run_command_or_notify("open " .. shell_escape(get_open_target()), "Couldn't open the folder in Finder.")
+			return
+		elseif action == "open_app" or editors[action] then
+			local app = editors[action] or job.args[2]
+			if not app or app == "" then return notify_warn("Specify an app name after open_app.") end
 			run_command_or_notify(
-				"open -a " .. shell_escape("Visual Studio Code") .. " " .. shell_escape(cwd),
-				"Couldn't open Visual Studio Code."
+				"open -a " .. shell_escape(app) .. " " .. shell_escape(get_open_target()),
+				"Couldn't open " .. app .. "."
 			)
 			return
-		elseif action == "open_cursor" then
-			local cwd = get_cwd()
-			run_command_or_notify(
-				"open -a " .. shell_escape("Cursor") .. " " .. shell_escape(cwd),
-				"Couldn't open Cursor."
-			)
-			return
-		elseif action == "open_finder" then
-			local cwd = get_cwd()
-			run_command_or_notify("open " .. shell_escape(cwd), "Couldn't open the current folder in Finder.")
-			return
-
-		-- File actions
-		else
-			local urls = get_selected_urls_or_notify()
-			if not urls then return end
-
-			if action == "smart_zip" then
-				cleanup_old_zip_artifacts()
-				perform_zip_action(urls)
-			elseif action == "extract_here" then
-				perform_extract_action(urls)
-			elseif action == "share_menu" then
-				local cands = {}
-				for k, v in pairs(config.share_apps) do table.insert(cands, { on = k, desc = v }) end
-				table.insert(cands, { on = "a", desc = AIRDROP_LABEL })
-				table.sort(cands, function(a, b) return a.on < b.on end)
-				local idx = ya.which { cands = cands }
-				if not idx then return end
-				local sel = cands[idx]
-				
-				if sel.on == "a" then
-					share_via_airdrop(urls)
-				else
-					local share_urls = get_share_urls(urls, sel.desc)
-					if not share_urls then return end
-					if not copy_file_objects(share_urls, "Couldn't prepare the selected items for sharing.") then return end
-					run_command_or_notify(
-						"open -a " .. shell_escape(sel.desc),
-						"Couldn't open " .. sel.desc .. "."
-					)
-				end
-			elseif action == "copy_file" then
-				copy_file_objects(urls, "Couldn't copy the selected items.")
-			end
 		end
-	end
+
+		local urls = get_selected_urls_or_notify()
+		if not urls then return end
+
+		if action == "smart_zip" then
+			perform_zip_action(urls)
+		elseif action == "extract_here" then
+			perform_extract_action(urls)
+		elseif action == "share_menu" then
+			local cands = { { on = "a", desc = AIRDROP_LABEL } }
+			for k, v in pairs(config.share_apps) do
+				if k ~= "a" then table.insert(cands, { on = k, desc = v }) end
+			end
+			table.sort(cands, function(a, b) return a.on < b.on end)
+			local idx = ya.which { cands = cands }
+			if not idx then return end
+			local sel = cands[idx]
+
+			if sel.on == "a" then
+				share_via_airdrop(urls)
+			else
+				local share_urls = get_share_urls(urls, sel.desc)
+				if not share_urls then return end
+				if not copy_file_objects(share_urls, "Couldn't prepare the selected items for sharing.") then return end
+				run_command_or_notify(
+					"open -a " .. shell_escape(sel.desc),
+					"Couldn't open " .. sel.desc .. "."
+				)
+			end
+		elseif action == "copy_file" then
+			copy_file_objects(urls, "Couldn't copy the selected items.")
+		end
+	end,
 }

@@ -1,5 +1,6 @@
--- ~/.config/yazi/plugins/handoff.yazi/config.lua
--- Add or update your app mappings here.
+-- Bundled defaults. Put personal overrides in Yazi's init.lua:
+-- require("handoff"):setup { share_apps = { m = "Mail", s = "Slack" } }
+-- The "a" key is reserved for AirDrop.
 
 return {
 	share_apps = {
@@ -11,13 +12,11 @@ return {
 		s = "Slack",
 		n = "Notes",
 		e = "Evernote",
-		-- To add a new app, append another entry like this:
-		-- i = "Messages",
 	},
 
-	-- Advanced options (optional)
-	-- cache_dir = os.getenv("HOME") .. "/Library/Caches/handoff.yazi",
-	-- archive_dir = "/tmp/handoff-archive",
+	-- Optional settings for :setup(). Use dedicated absolute directories.
+	-- cache_dir = "/path/to/swift-cache",
+	-- archive_dir = "/path/to/temporary-archives",
 	-- archive_cleanup_minutes = 1440,  -- 24 hours
 	-- airdrop_timeout_seconds = 300,   -- 5 minutes
 }

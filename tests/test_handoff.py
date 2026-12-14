@@ -39,8 +39,14 @@ class Sandbox(unittest.TestCase):
 class Plugin(Sandbox):
     def setUp(self):
         super().setUp()
+        plugins = self.cfg / "plugins"
+        plugins.mkdir(parents=True)
+        (plugins / "handoff.yazi").symlink_to(ROOT)
+        self.install_app("Demo Notes")
+        self.stub("osascript", 'echo "Unexpected picker" >&2; exit 1')
         # Compile a recorder instead of touching AppKit or the system clipboard.
-        self.stub("swiftc", """while [ "$1" != -o ]; do shift; done
+        self.stub("swiftc", """echo build >> "$TMPDIR/builds"
+while [ "$1" != -o ]; do shift; done
 cat > "$2" <<'SH'
 #!/bin/sh
 echo "$1" >> "$TMPDIR/clipboard"
@@ -50,16 +56,27 @@ chmod +x "$2"
         self.stub("swift", "exit 1")
         self.stub("open", 'echo "$@" >> "$TMPDIR/opened"')
 
+    def install_app(self, name):
+        bundle = self.home / "Applications" / (name + ".app") / "Contents"
+        bundle.mkdir(parents=True)
+        (bundle / "Info.plist").touch()
+
     def plugin(self, code):
         self.command("lua", "-", ROOT / "main.lua", stdin="""
-local plugin
+local plugin, messages = nil, {}
 ya = {
     sync = function(f) return function() return f(plugin) end end,
-    notify = function(n) if n.level == "error" then error(n.content) end end,
+    notify = function(n)
+        if n.level == "error" then error(n.content) end
+        table.insert(messages, n.content)
+    end,
 }
 local root = os.getenv("TMPDIR")
 package.preload["handoff.config"] = function()
-    return { archive_dir = root .. "/my archives", share_apps = { m = "Mail" } }
+    -- Yazi exposes fields through __index. pairs() only sees the proxy.
+    return setmetatable({ __mod = "handoff.config" }, { __index = {
+        archive_dir = root .. "/my archives", share_apps = { d = "Demo Notes", m = "Mock Mail" }
+    } })
 end
 cx = { active = { current = { cwd = root }, selected = {} } }
 plugin = dofile(arg[1])
@@ -93,7 +110,90 @@ end
 act("share_menu", root .. "/sample")
 """)
         self.assertEqual((self.home / "opened").read_text().strip(), "-a Demo Notes")
-        self.assertTrue(any((self.home / "swift cache").glob("*.swift")))
+        self.assertTrue(any(p.is_file() and os.access(p, os.X_OK)
+                            for p in (self.home / "swift cache").iterdir()))
+
+    def test_share_uses_yazi_proxy_and_filters_missing_apps(self):
+        self.stub("osascript", 'touch "$TMPDIR/discovery"; echo 1')
+        self.plugin("""
+ya.which = function(t)
+    local found
+    for i,v in ipairs(t.cands) do
+        assert(v.on ~= "m", "absent app")
+        if v.on == "d" and v.desc:find("Demo Notes") and v.desc:find("⌘V") then found = i end
+    end
+    return assert(found, "bundled app missing")
+end
+act("share_menu", root .. "/file")
+assert(messages[#messages]:find("⌘V") and messages[#messages]:find("Demo Notes"))
+""")
+        self.assertEqual((self.home / "opened").read_text().strip(), "-a Demo Notes")
+        self.assertFalse((self.home / "discovery").exists(), "avoid delaying the next key")
+
+    def test_more_apps_picker_handles_spaces_and_apostrophes(self):
+        self.stub("osascript", """echo "/Volumes/External/O'Brien Notes.app/" """)
+        self.plugin("""
+ya.which = function(t)
+    for i,v in ipairs(t.cands) do if v.on == "o" then return i end end
+end
+act("share_menu", root .. "/file")
+assert(messages[#messages]:find("⌘V in O'Brien Notes", 1, true))
+""")
+        self.assertEqual((self.home / "opened").read_text().strip(), "-a /Volumes/External/O'Brien Notes.app")
+
+    def test_picker_cancellation_does_not_touch_clipboard(self):
+        self.stub("osascript", 'echo "User canceled. (-128)" >&2; exit 1')
+        self.plugin("""
+ya.which = function(t)
+    for i,v in ipairs(t.cands) do if v.on == "o" then return i end end
+    error("missing app picker")
+end
+act("share_menu", root .. "/file")
+""")
+        self.assertFalse((self.home / "clipboard").exists())
+        self.assertFalse((self.home / "opened").exists())
+
+    def test_copy_feedback(self):
+        self.plugin("""
+act("copy_file", root .. "/a", root .. "/b")
+assert(messages[#messages]:find("Copied 2 items"))
+act("copy_file", root .. "/a")
+assert(messages[#messages]:find("Copied 1 item "))
+""")
+
+    def test_zip_feedback_only_after_copy_succeeds(self):
+        (self.home / "a").write_text("hello")
+        self.stub("swiftc", "exit 1")
+        self.plugin("""
+local failed = false
+ya.notify = function(n)
+    if n.level == "error" then failed = true end
+    assert(not n.content:find("ZIP copied") and not n.content:find("successfully"))
+end
+act("smart_zip", root .. "/a")
+assert(failed)
+""")
+
+    def test_utf8_zip_and_size_feedback(self):
+        folder = self.home / "项目"
+        folder.mkdir()
+        (folder / "说明🎨.txt").write_text("你好")
+        for name in ["@data", "-C"]:
+            (self.home / name).touch()
+        self.plugin("""
+act("smart_zip", root .. "/项目")
+assert(messages[#messages]:match("ZIP copied.*1 item.*%d+ [%a]*B"))
+act("smart_zip", root .. "/项目/说明🎨.txt", root .. "/@data", root .. "/-C")
+assert(messages[#messages]:match("ZIP copied.*3 items.*%d+ [%a]*B"))
+""")
+        first, second = (self.home / "clipboard").read_text().splitlines()
+        for path, names in [(first, ["项目/", "项目/说明🎨.txt"]),
+                            (second, ["项目/说明🎨.txt", "@data", "-C"])]:
+            self.assertTrue(Path(path).is_relative_to(self.home / "my archives"))
+            with ZipFile(path) as z:
+                self.assertCountEqual(z.namelist(), names)
+                self.assertTrue(z.getinfo(names[0]).flag_bits & 0x800)
+                self.assertIsNone(z.testzip())
 
     def test_cache_cleanup_leaves_other_files_alone(self):
         cache = self.home / "Library/Caches/handoff.yazi"
@@ -112,6 +212,68 @@ act("share_menu", root .. "/sample")
         self.assertFalse(old.exists())
         self.assertTrue(other.exists())
 
+    def test_precompile_is_optional_and_shared_with_runtime(self):
+        self.command("bash", ROOT / "setup.sh", stdin="n\nn\n")
+        self.assertFalse((self.home / "builds").exists())
+        self.command("bash", ROOT / "setup.sh", "--precompile", stdin="")
+        self.assertFalse((self.cfg / "keymap.toml").exists())
+        self.assertFalse((self.home / "clipboard").exists())
+        self.assertEqual((self.home / "builds").read_text().splitlines(), ["build"] * 2)
+        self.plugin("""
+plugin:setup({airdrop_timeout_seconds=42})
+act("copy_file", root .. "/sample")
+ya.which = function(t) return 1 end
+act("share_menu", root .. "/sample")
+""")
+        self.assertEqual((self.home / "builds").read_text().splitlines(), ["build"] * 2)
+
+    def test_setup_can_precompile_without_keymap_changes(self):
+        self.command("bash", ROOT / "assets/setup.sh", stdin="n\ny\n")
+        self.assertFalse((self.cfg / "keymap.toml").exists())
+        self.assertEqual((self.home / "builds").read_text().splitlines(), ["build"] * 2)
+        self.assertFalse((self.home / "clipboard").exists())
+
+    def test_precompile_respects_custom_cache(self):
+        cache = self.home / "custom cache"
+        self.command("bash", ROOT / "setup.sh", "--precompile", cache)
+        self.plugin("""
+plugin:setup({cache_dir=root .. "/custom cache"})
+act("copy_file", root .. "/file")
+assert(#messages == 1 and messages[1]:find("Copied"))
+""")
+        self.assertEqual((self.home / "builds").read_text().splitlines(), ["build"] * 2)
+
+    def test_on_demand_build_explains_wait_only_once(self):
+        self.plugin("""
+act("copy_file", root .. "/sample")
+assert(messages[1]:find("First use"))
+messages = {}
+act("copy_file", root .. "/sample")
+assert(#messages == 1 and messages[1]:find("Copied"))
+""")
+
+    def test_open_menu_selects_folder_or_files(self):
+        self.plugin("""
+local choice = "f"
+ya.which = function(t)
+    for _,v in ipairs(t.cands) do assert(utf8.len(v.desc) <= 12, v.desc) end
+    for i,v in ipairs(t.cands) do if v.on == choice then return i end end
+    error("missing choice")
+end
+act("open_menu")
+choice = "o"
+local emitted
+ya.emit = function(cmd, opts)
+    assert(cmd == "shell" and opts.block)
+    assert(opts[1]:find("assets/open_with.zsh", 1, true))
+    assert(opts[1]:find("%s", 1, true) and not opts[1]:find("%h", 1, true))
+    emitted = true
+end
+act("open_menu", root .. "/file")
+assert(emitted)
+""")
+        self.assertEqual((self.home / "opened").read_text().strip(), str(self.home))
+
     def test_custom_editor_name(self):
         self.plugin('plugin:entry({args={"open_app", "My Editor"}})')
         self.assertTrue((self.home / "opened").exists())
@@ -119,9 +281,9 @@ act("share_menu", root .. "/sample")
 
     def test_airdrop_key_stays_unambiguous(self):
         self.plugin("""
-plugin:setup({share_apps={a="Another App", m="Mail"}})
+plugin:setup({share_apps={a="Another App", m="Demo Notes"}})
 ya.which = function(t)
-    assert(#t.cands == 2)
+    assert(#t.cands == 3)
     assert(t.cands[1].on == "a" and t.cands[1].desc == "AirDrop")
 end
 act("share_menu", root .. "/a file")
@@ -153,13 +315,14 @@ assert(failed, "the user should be told that archiving failed")
         self.assertEqual(list(self.home.rglob("*.zip")), [])
 
     def test_share_keeps_sibling_folders_without_absolute_paths(self):
+        self.install_app("Mock Mail")
         for name in ("folder A", "folder B"):
             p = self.home / name
             p.mkdir()
             (p / "hello").write_text(name)
         self.plugin("""
 ya.which = function(t)
-    for i,v in ipairs(t.cands) do if v.desc == "Mail" then return i end end
+    for i,v in ipairs(t.cands) do if v.desc:find("Mock Mail") then return i end end
 end
 act("share_menu", root .. "/folder A/hello", root .. "/folder B")
 """)
@@ -318,11 +481,15 @@ class Setup(Sandbox):
         self.assertTrue((assets / "setup.sh").is_file())
         self.command("bash", assets / "setup.sh", stdin="y\n")
         bindings = tomllib.loads((self.cfg / "keymap.toml").read_text())["mgr"]["prepend_keymap"]
+        self.assertEqual([k["on"] for k in bindings if k["run"] == "plugin handoff -- open_menu"],
+                         [["\\", "o"]])
+        for name in ["clipboard.swift", "airdrop.swift", "swift-helper.sh"]:
+            self.assertTrue((assets / name).is_file())
         for script in ["open_with.zsh", "remote_sync.zsh"]:
             self.command("zsh", "-fn", assets / script)
-            run = next(k["run"] for k in bindings if script in k["run"])
-            self.assertIn("%s", run)
-            self.assertNotIn("%h", run)
+        run = next(k["run"] for k in bindings if "remote_sync.zsh" in k["run"])
+        self.assertIn("%s", run)
+        self.assertNotIn("%h", run)
 
     def install(self):
         self.command("bash", ROOT / "setup.sh", stdin="y\n")
@@ -333,7 +500,19 @@ class Setup(Sandbox):
     def test_fresh_install_and_rerun(self):
         first = self.install()
         self.assertIn("plugin handoff -- extract_here", [k["run"] for k in first])
+        self.assertEqual(len(first), 6)
+        self.assertTrue(all(len(k["desc"]) <= 12 for k in first))
         self.assertEqual(first, self.install())
+
+    def test_setup_keeps_existing_open_chords_reachable(self):
+        self.cfg.mkdir()
+        (self.cfg / "keymap.toml").write_text(r'''[[mgr.prepend_keymap]]
+on = ["\\", "o", "f"]
+run = "plugin handoff -- open_finder"
+''')
+        keys = self.install()
+        self.assertIn(["\\", "o", "f"], [k["on"] for k in keys])
+        self.assertNotIn(["\\", "o"], [k["on"] for k in keys])
 
     def test_inline_keymap_is_preserved_if_append_would_break_toml(self):
         self.cfg.mkdir()

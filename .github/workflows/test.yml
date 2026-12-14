@@ -24,7 +24,8 @@ jobs:
           luac -p main.lua
           luac -p config.lua
           for file in *.zsh assets/*.zsh; do zsh -fn "$file"; done
-          bash -n assets/setup.sh
-          shellcheck assets/setup.sh
+          for file in assets/*.sh; do bash -n "$file"; done
+          shellcheck assets/*.sh
+          bash assets/setup.sh --precompile "$RUNNER_TEMP/handoff-cache"
           ya --version
       - run: python3 -B -m unittest discover -s tests -v

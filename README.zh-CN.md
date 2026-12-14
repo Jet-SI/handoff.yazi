@@ -2,9 +2,31 @@
 
 # handoff.yazi
 
+![macOS](https://img.shields.io/badge/macOS-151b23?logo=apple&logoColor=white)
+[![Test on macOS](https://github.com/Jet-SI/handoff.yazi/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/Jet-SI/handoff.yazi/actions/workflows/test.yml)
+[![Release](https://img.shields.io/github/v/release/Jet-SI/handoff.yazi)](https://github.com/Jet-SI/handoff.yazi/releases/latest)
+[![License](https://img.shields.io/badge/license-MIT-298477)](./LICENSE)
+
 在 macOS 的 [Yazi](https://yazi-rs.github.io/) 里复制文件、用隔空投送分享，或通过 SSH 上传到服务器。插件面向本地文件和目录。
 
 试试用空格选中几个文件，按 `\c`，切到 Finder 后按 ⌘V 粘贴。没有选中项时，插件会使用光标下的文件或目录。
+
+![在 Yazi 中选中两个文件，按 `\c` 复制，再到 Finder 按 ⌘V](./docs/copy.gif)
+
+<details>
+<summary>查看 ZIP 分享和 SSH 上传演示</summary>
+
+**把多个文件压缩后粘贴到聊天草稿**
+
+![用 ZIP 发送多个文件](./docs/zip.gif)
+
+**选择 SSH 主机和目录，上传后复制远端路径**
+
+![选择主机、筛选目录和上传文件](./docs/ssh.gif)
+
+</details>
+
+演示取自 Yazi 的实际终端输出。Finder 和聊天窗口为粘贴示意，SSH 示例使用模拟主机和本地 rsync。
 
 ## 安装
 
@@ -19,7 +41,7 @@ bash "$cfg/plugins/handoff.yazi/assets/setup.sh"
 安装脚本会检查依赖，征得同意后才添加快捷键。重启 Yazi，按 `\` 查看可用操作。也可以把[键位模板](./assets/keymap.toml)里需要的条目复制到 Yazi 的 `keymap.toml`。
 
 - 新建键位文件无需 Python。已有键位文件时，脚本会用 Python 3.11+ 检查重复动作和快捷键冲突，只追加缺少的条目。如果系统没有合适的 Python，或 `prepend_keymap` 使用内联数组，脚本会保留原文件并显示模板位置，供手动添加。
-- **复制、压缩和分享**使用 Swift 与 AppKit。缺少开发工具时可运行 `xcode-select --install`。每个 Swift 辅助程序首次编译可能需要几秒。
+- **复制、压缩和分享**使用 Swift 与 AppKit。缺少开发工具时可运行 `xcode-select --install`。安装时可选择预编译剪贴板和隔空投送程序。跳过后，首次使用时会提示编译，可能需要几秒。
 - **打开方式和远程同步**需要 `fzf`、Zsh，可用 `brew install fzf` 安装选择器。远程同步还需要本机有 SSH、rsync，远端也要有 rsync。
 
 <details>
@@ -31,11 +53,19 @@ git clone https://github.com/Jet-SI/handoff.yazi.git "$cfg/plugins/handoff.yazi"
 bash "$cfg/plugins/handoff.yazi/assets/setup.sh"
 ```
 
-同一份配置请选择一种安装方式。包管理器用户运行 `ya pkg upgrade` 更新，手动安装用户在插件目录运行 `git pull --ff-only`。如果旧快捷键指向不存在的根目录脚本，请从 [assets/keymap.toml](./assets/keymap.toml) 复制对应的 `run` 行，保留自己的按键。
+同一份配置请选择一种安装方式。如果旧快捷键指向不存在的根目录脚本，请从 [assets/keymap.toml](./assets/keymap.toml) 复制对应的 `run` 行，保留自己的按键。
 
 </details>
 
+### 已安装的用户
+
+运行 `ya pkg upgrade` 更新插件，Git 安装则在插件目录运行 `git pull --ff-only`。升级会保留原来的键位。若要使用新版二级菜单，请在 `keymap.toml` 中用[模板](./assets/keymap.toml)的 `\o` 条目替换原来的 `\of`、`\ov`、`\oc`、`\oo` 等绑定。若要保留直接按键，继续使用旧绑定即可。
+
+只预编译、不改键位时，在上面的安装命令中为 `setup.sh` 加上 `--precompile`。若自定义了 `cache_dir`，在该参数后追加同一目录的绝对路径。
+
 ## 快捷键
+
+![按反斜杠展开六项操作](./docs/menu.png)
 
 | 按键 | 操作 |
 | --- | --- |
@@ -44,20 +74,20 @@ bash "$cfg/plugins/handoff.yazi/assets/setup.sh"
 | `\x` | 解压一个 ZIP 到同级目录，保留已有文件 |
 | `\s` | 选择隔空投送或准备粘贴到其他应用 |
 | `\r` | 选择 SSH 主机和目标目录，上传文件 |
-| `\of` | 在 Finder 中打开目录 |
-| `\ov` | 在 Visual Studio Code 中打开目录 |
-| `\oc` | 在 Cursor 中打开目录 |
-| `\oo` | 搜索已安装的应用，打开所选文件 |
+| `\o` | 打开二级菜单，按 `f` 进入 Finder，按 `o` 搜索应用并打开所选项 |
+| `\ov`、`\oc`、`\ow` | 用已安装的 VS Code、Cursor、Winc 打开目录 |
 
-**压缩**会从所选项目最近的共同父目录开始记录路径。选中 `reports/a.csv` 和 `reports/b.csv` 后，ZIP 顶层就是 `a.csv` 和 `b.csv`。不同子目录中的文件会保留相对层级。每次压缩都使用独立临时目录，后续压缩时会清理过期 ZIP，默认保留 24 小时。
+**压缩**成功后会显示选中项数量和 ZIP 大小。插件使用 macOS 自带的 `bsdtar` 创建 UTF-8 ZIP，省略 Mac 资源分支等专用元数据。选中 `reports/a.csv` 和 `reports/b.csv` 时，ZIP 顶层就是 `a.csv` 和 `b.csv`。不同子目录中的文件会保留相对层级。每个 ZIP 都放在独立的临时目录，后续压缩会清理过期 ZIP，默认保留 24 小时。
 
-**分享**时，隔空投送直接接收原始选中项。选择其他应用时，插件会复制文件并打开应用。请选好会话或文档，再按 ⌘V 粘贴。如果选中项包含目录，插件会先将整组选中项打包。
+**分享**菜单会在 `/Applications`、`/Applications/Setapp`、`/System/Applications` 和 `~/Applications` 中查找配置的应用。按 `a` 将原始选中项交给隔空投送。选择标有 ⌘V 的应用，或按 `o` 选择其他应用，插件会复制文件并打开应用。请选好会话或文档后按 **⌘V**。插件不会自动发送，选中项含目录时会先将整组文件打成 ZIP。
 
-**打开目录**时，光标停在目录上就打开该目录，停在文件上或当前目录为空时打开当前目录。`\oo` 使用选中项，并将上次使用的应用放在列表首位。
+![分享菜单中只列出检测到的应用](./docs/share.png)
+
+**打开目录**时，先按 `\o`，再按菜单中的键。`\of` 和编辑器操作打开光标所在的目录，光标停在文件上或列表为空时打开当前目录。`\oo` 用 `fzf` 搜索应用，打开所选文件，并将上次使用的应用放在列表首位。
 
 ## 个性化配置
 
-把个人设置放进 Yazi 的 `init.lua`，升级插件时可以保留。所有选项都可省略。`share_apps` 会替换内置应用列表，按键 `a` 留给隔空投送。
+把个人设置放进 Yazi 的 `init.lua`，升级插件时可以保留。所有选项都可省略。`share_apps` 会替换内置应用列表，按键 `a` 留给隔空投送。给 `o` 分配应用会取代“更多应用”入口。非标准位置的应用可填 `.app` 的绝对路径。
 
 ```lua
 require("handoff"):setup {
@@ -73,15 +103,9 @@ require("handoff"):setup {
 
 ```toml
 [[mgr.prepend_keymap]]
-on   = [ "\\", "o", "z" ]
+on   = [ "\\", "Z" ]
 run  = "plugin handoff -- open_app 'Zed'"
 desc = "Open in Zed"
-
-# 可选的 Winc 快捷键
-[[mgr.prepend_keymap]]
-on   = [ "\\", "o", "w" ]
-run  = "plugin handoff -- open_winc"
-desc = "Open in Winc"
 ```
 
 ## 远程同步
